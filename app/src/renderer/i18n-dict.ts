@@ -702,6 +702,8 @@ const ROWS: Row[] = [
   ['share.publish_err_failed', 'The submission could not be prepared. Try again; if it persists, save the share file instead.', '无法准备这次提交。请重试；如果仍然失败，请改为保存分享文件。'],
   ['share.publish_affiliation', 'Affiliation (optional, public)', '单位（可选，公开）'],
   ['share.publish_kept_local', 'kept on this computer', '保留在这台电脑上'],
+  ['share.publish_image_unchecked', 'picture: check it yourself', '图片：请自行检查'],
+  ['share.publish_images_hint', 'Pictures are not checked automatically. Open each one and make sure it shows no private chat, keys or personal details before you submit.', '图片不会被自动检查。提交前请逐一打开，确认没有私人对话、密钥或个人信息。'],
   ['share.publish_changed', 'The study changed since these files were prepared. Review the new list and confirm again.', '准备这些文件后研究有了改动。请检查新的文件列表并再次确认。'],
   ['share.publish_check', 'Check again', '再次检查'],
   ['share.publish_again', 'Submit again anyway', '仍然再次提交'],

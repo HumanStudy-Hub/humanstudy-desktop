@@ -6,6 +6,8 @@ import type { PublishPrepared, PublishProfile, PublishResult, ShareLayer, ShareL
 import { t } from '../i18n'
 import { WEB_EDITION } from '../edition'
 import { errorText } from './SettingsDialog'
+/** Pictures cannot be checked for private content automatically; the confirmation says so. */
+const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?)$/i
 
 /** "830 bytes", "12.4 MB" (decimal units, as Finder and Explorer show file sizes). */
 export function formatBytes(n: number): string {
@@ -157,11 +159,12 @@ function PublishConfirm({ dir, layer, results, busy, setBusy, onBack, onDone }: 
         <details className="small transfer-size" open>
           <summary>{t('share.file_list', { n: built.files.length })}</summary>
           <ul className="transfer-list">
-            {built.files.map((f) => <li key={f}><span className="transfer-file">{f}</span></li>)}
+            {built.files.map((f) => <li key={f}><span className="transfer-file">{f}</span>{IMAGE_FILE.test(f) && <span className="muted small">{t('share.publish_image_unchecked')}</span>}</li>)}
             {built.keptLocal.map((f) => <li key={f}><span className="transfer-file muted">{f}</span><span className="muted small">{t('share.publish_kept_local')}</span></li>)}
           </ul>
         </details>
       )}
+      {built && built.files.some((f) => IMAGE_FILE.test(f)) && <p className="small">{t('share.publish_images_hint')}</p>}
       {profile && !profile.signedIn && <p className="home-error">{t('share.publish_err_not-signed-in')}</p>}
       {profile?.signedIn && built && (
         <>

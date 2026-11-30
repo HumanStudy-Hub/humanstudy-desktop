@@ -261,6 +261,21 @@ test('the real exporter: publish mode keeps notebooks and Office files local; Sa
   assert.equal('keptLocal' in outs, false)
 })
 
+test('publish preflight also refuses Google API keys, AWS key ids and private keys', () => {
+  const g = 'AIza' + 'Sy' + 'A'.repeat(33)
+  for (const v of [`key: ${g}`, 'AKIA' + 'ABCDEFGHIJKLMNOP', '-----BEGIN RSA PRIVATE KEY-----\nabc', 'sk-ant-' + 'a'.repeat(20)])
+    assert.equal(lib.publicTextProblem(v), 'a credential-like value', v.slice(0, 12))
+  assert.equal(lib.publicTextProblem('An ordinary report about AIza-like strings.'), null)
+})
+
+test('the real exporter: a result kept entirely on this computer is not named in the manifest', { skip: !python && 'no python' }, () => {
+  const files = { 'artifacts/participant-jane-doe.ipynb': JSON.stringify({ cells: [], nbformat: 4 }), 'artifacts/figure.png': 'png' }
+  const pub = exportZip(project(files), ['--results', 'artifacts/participant-jane-doe.ipynb', '--results', 'artifacts/figure.png', '--community'])
+  assert.equal(pub.r.status, 0, pub.r.stderr)
+  const manifest = lib.readContribution(new Uint8Array(readFileSync(pub.zipPath)))
+  assert.ok(!JSON.stringify(manifest).includes('jane-doe'), 'the kept-local name never reaches CONTRIBUTION.json')
+})
+
 test('the real exporter: a checked experiment with only open sources passes the full paired preflight', { skip: !python && 'no python' }, () => {
   const engine = join(here, '../../../pack/runtime/hsenv')
   const canonical = (raw) => spawnSync('python3', ['-c', 'import json,sys;sys.path.insert(0,sys.argv[1]);from hsenv.schema_check import canonical_sha256;print(canonical_sha256(json.loads(sys.argv[2])))', engine, raw], { encoding: 'utf8' }).stdout.trim()
