@@ -83,6 +83,8 @@ const JSON_FILE = /\.(?:json|qsf)$/i
 export function publicTextProblem(value: unknown): string | null {
   if (typeof value === 'string') {
     if (/\b(?:sk-[A-Za-z0-9_-]{12,}|hsk_[A-Za-z0-9_-]{8,}|(?:ghp|gho|github_pat|xox[abp])_[A-Za-z0-9_]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b|\bAuthorization\s*:\s*Bearer\s+[^\s"'<>]{8,}/i.test(value)) return 'a credential-like value'
+    // Also the formats the project audit knows (pack/skills/build/audit.py SECRETS); publish-only, Save is unchanged.
+    if (/\bAIza[0-9A-Za-z_-]{35}\b|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-ant-[A-Za-z0-9_-]{16,}|\b(?:ghs|ghu)_[A-Za-z0-9]{30,}/.test(value)) return 'a credential-like value'
     const withoutUrls = value.replace(/https?:\/\/[^\s<>"']+/gi, '')
     if (/(?<![\w:/])(?:file:\/\/[^\s]+|[A-Za-z]:[\\/](?![\\/])[^\s]+|\\\\[^\\\s]+\\[^\s]+|(?:~?\/Users\/|~?\/home\/|\/private\/|\/tmp\/|\/var\/folders\/|\/vercel\/sandbox\/)[^\s]+)/i.test(withoutUrls)) return 'an absolute local path'
     return null

@@ -1076,6 +1076,7 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
         for item_id in dict.fromkeys(results):
             if item_id not in items:
                 raise ValueError("A selected result is no longer in the project. Review the list and share again.")
+            included = False
             for rel in items[item_id]["files"]:
                 if community and community_refuses(rel):
                     kept_local.append(rel)
@@ -1084,7 +1085,10 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
                 if rel in payload:
                     raise ValueError(f"More than one file maps to {rel}")
                 payload[rel] = (data, None)
-            shared_results.append(item_id)
+                included = True
+            # A result whose files all stay on this computer is not named in the public manifest.
+            if included:
+                shared_results.append(item_id)
         meta["layers"] = {"overview": True, "experiment": paired, "results": shared_results}
         # Restricted wording is checked by content in every shared file; licensed hosted originals are exempt.
         exempt = {entry["path"] for entry in public_sources}
