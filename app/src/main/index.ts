@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
 import { applyCredentials, providers, setKey } from './credentials'
 import { applyAccount, getAccount, hubFetch, hubServer } from './account'
-import { publishContribution, publishProfile } from './community-publish'
+import { cleanupPublishRoot, publishProfile, publishSessions } from './community-publish'
 import * as telemetry from './telemetry'
 import { setupMenu } from './menu'
 import { createSupport } from './support-core'
@@ -31,7 +31,7 @@ import { createReadStream, existsSync } from 'node:fs'
 import { watchFolder, type FolderWatch } from './project-watch'
 import { fileVersion } from '../shared/file-version'
 import { manifestSourceDigests, protocolSourceDigests } from '../shared/source-target'
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -61,7 +61,7 @@ import { detachedRunJournal, simulationResearch, type DetachedRunResearch } from
 import { semanticId } from '../shared/research-contract'
 import { actionRef, type ActionRef } from '../shared/research-operations'
 import { withPrivateCopyNote } from '../shared/workspace-context'
-import type { ProjectEntry, ProjectFile, ProjectSnapshot, PublishOptions, PublishProfile, PublishResult, Settings, ShareOptions, ShareResult, SharePreview, StudyExportOptions, StudyExportResult, StudyImportResult, StudyTransferFailure, UnsavedPrompt, WorkspaceContext } from '../preload/types'
+import type { ProjectEntry, ProjectFile, ProjectSnapshot, PublishPrepared, PublishProfile, PublishResult, PublishSubmitOptions, Settings, ShareOptions, ShareResult, SharePreview, StudyExportOptions, StudyExportResult, StudyImportResult, StudyTransferFailure, UnsavedPrompt, WorkspaceContext } from '../preload/types'
 
 // macOS with /usr/bin/sandbox-exec: simulations go through a per-run relay. Elsewhere they use the
 // pre-relay path and the run confirmation says that the study's code can read the key.
@@ -963,41 +963,43 @@ app.whenReady().then(() => {
       return { ok: false, code: 'failed', detail: err instanceof Error ? err.message.slice(0, 300) : undefined }
     }
   })
-  // Publish to community (community-publish.ts): exactly the ZIP Save would write (same exporter, same layer, same
-  // re-checked results), built in a private temp folder that is removed afterwards, then uploaded to the Hub for
-  // review as the signed-in account. Usage events carry codes and counts only, never names or paths.
+  // Publish to community (community-publish.ts): the community share ZIP (same exporter and checks as Save; result
+  // files the community refuses stay on this computer) is built when the confirmation opens, held in a private temp
+  // folder, and exactly those bytes are uploaded after the user confirms. Usage events carry codes and counts only.
+  const publishRoot = join(tmpdir(), 'humanstudy-publish')
+  void cleanupPublishRoot(publishRoot)
+  const publishing = publishSessions({
+    root: publishRoot, server: hubServer(), fetch: hubFetch, auth: () => getAccount().restAuth(),
+    build: async (d, opts, target) => {
+      const runtime = await shareRuntime(d)
+      const results = opts.results.length ? selectedResults(opts.results, await sharePlan(runtime, d)) : []
+      return shareExport(runtime, d, opts.layer, results, target, { community: true })
+    },
+    track: (type, metadata, d) => { telemetry.track(type, { metadata }, d) },
+  })
   ipcMain.handle('projects:publishProfile', (): Promise<PublishProfile> => publishProfile({ fetch: hubFetch, auth: () => getAccount().restAuth() }))
-  ipcMain.handle('projects:publishStudy', async (_e, dir: string, options: PublishOptions): Promise<PublishResult> => {
+  ipcMain.handle('projects:publishPrepare', async (_e, dir: string, options: ShareOptions): Promise<PublishPrepared> => {
     const d = transferProject(dir)
     if (!d) return { ok: false, code: 'not-project' }
-    const layer = options?.layer === 'experiment' ? 'experiment' : 'overview'
-    const meta = { layer, results: Array.isArray(options?.results) ? options.results.length : 0 }
-    telemetry.track('project.publish_started', { metadata: meta }, d)
-    const failed = (r: Extract<PublishResult, { ok: false }>): PublishResult => {
-      telemetry.track('project.publish_failed', { metadata: { ...meta, code: r.code } }, d)
-      return r
-    }
-    if (!options?.publicReviewed) return failed({ ok: false, code: 'not-reviewed' })
-    if (!(await getAccount().restAuth().catch(() => null))) return failed({ ok: false, code: 'not-signed-in' })
-    const work = await mkdtemp(join(tmpdir(), 'hs-publish-'))
+    const opts: ShareOptions = { layer: options?.layer === 'experiment' ? 'experiment' : 'overview', results: Array.isArray(options?.results) ? options.results.filter((r) => typeof r === 'string') : [] }
     try {
-      const runtime = await shareRuntime(d)
-      const results = meta.results ? selectedResults(options.results, await sharePlan(runtime, d)) : []
-      const target = join(work, 'contribution.zip')
-      const out = await shareExport(runtime, d, layer, results, target)
-      const zip = await readFile(target)
-      const r = await publishContribution({ server: hubServer(), fetch: hubFetch, auth: () => getAccount().restAuth() },
-        { zip, contributor: options.contributor, publicReviewed: true })
-      if (!r.ok) return failed(r)
-      telemetry.track('project.published', { metadata: { ...meta, results: results.length, files: out.files.length, bytes: out.bytes } }, d)
-      return r
+      return await publishing.prepare(d, opts)
     } catch (err) {
-      if (err instanceof ShareError) return failed({ ok: false, code: err.code, detail: err.message })
-      return failed({ ok: false, code: 'failed' })
-    } finally {
-      await rm(work, { recursive: true, force: true }).catch(() => undefined)
+      if (err instanceof ShareError) return { ok: false, code: err.code, detail: err.message }
+      return { ok: false, code: 'failed' }
     }
   })
+  ipcMain.handle('projects:publishSubmit', async (_e, token: string, options: PublishSubmitOptions): Promise<PublishResult> => {
+    if (typeof token !== 'string' || options?.publicReviewed !== true) return { ok: false, code: 'not-reviewed' }
+    try {
+      return await publishing.submit(token, options)
+    } catch (err) {
+      if (err instanceof ShareError) return { ok: false, code: err.code, detail: err.message }
+      return { ok: false, code: 'failed' }
+    }
+  })
+  ipcMain.handle('projects:publishLookup', (_e, token: string): Promise<PublishResult> => publishing.lookup(String(token)))
+  ipcMain.handle('projects:publishDiscard', (_e, token: string): Promise<void> => publishing.discard(String(token)))
   ipcMain.handle('projects:pickStudy', async () => {
     const win = BrowserWindow.getFocusedWindow()
     const opts = {

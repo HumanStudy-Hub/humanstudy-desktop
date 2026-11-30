@@ -26,7 +26,7 @@ MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_EXPANDED_BYTES = 128 * 1024 * 1024
 MAX_ZIP_BYTES = 40 * 1024 * 1024
 MAX_ENTRIES = 2000
-TEXT_SUFFIXES = {".json", ".jsonl", ".md", ".txt", ".htm", ".html", ".csv", ".tsv", ".py", ".js", ".cjs", ".mjs",
+TEXT_SUFFIXES = {".json", ".jsonl", ".md", ".txt", ".htm", ".html", ".csv", ".tsv", ".py", ".js", ".cjs", ".mjs", ".ipynb",
                  ".ts", ".tsx", ".yaml", ".yml", ".toml", ".xml", ".svg", ".qsf"}
 # The three share layers (owner decision 2026-11-16). Layer 1 "overview" is program.json, always shareable, with
 # restricted wording withheld as "Get from source". Layer 2 "experiment" adds the protocol and its allowed materials,
@@ -83,6 +83,27 @@ def public_text_problem(value):
     else:
         return None
     return next((problem for item in values if (problem := public_text_problem(item))), None)
+
+
+# What the HumanStudy Hub refuses in a contribution, for a layer-3 result file (all under artifacts/). Copied from
+# humanstudy-hub-web lib/community-archive.ts contributionPathProblem; app/src/shared/community-publish.ts holds the
+# app's copy. `--community` leaves such files out of a ticked result (they stay on this computer) instead of failing.
+COMMUNITY_KEPT_LOCAL = "kept on this computer: the community library takes only reports from AI trials"
+
+
+def community_refuses(rel):
+    lower = unicodedata.normalize("NFKC", rel).lower().split("/")
+    name = lower[-1]
+    report = lower[:2] == ["artifacts", "simulations"] and name in {"report.md", "summary.md"}
+    if "simulations" in lower and not report:
+        return True
+    if any(p in PRIVATE or p.startswith(".env.") for p in lower):
+        return True
+    if re.search(r"(?:\.annotations\.json|\.jsonl|\.ndjson|\.log|\.(?:zip|tar|gz|tgz|bz2|xz|7z|rar)|\.pdf)$", name):
+        return True
+    if re.match(r"^(?:records|responses|raw[-_](?:data|responses|records)|(?:participant|human)[-_](?:data|responses|records))\.", name):
+        return True
+    return len(lower) < 2 or lower[0] != "artifacts"
 
 
 def private_payload(rel):
@@ -812,7 +833,7 @@ def paired_projection(protocol, study, program, payload, licensed, layered=None)
 
 
 def export(root, output, include_paper=False, *, program_only=False, layer=None, results=(), checks_passed=None,
-           held_texts=None, dry_run=False, library_attested=None):
+           held_texts=None, dry_run=False, library_attested=None, community=False):
     """Write the public ZIP. `layer` selects a share layer (see LAYERS); without it the legacy contribution routes
     apply (paired when protocol.json exists, else the legacy bundle). `results` adds ticked layer-3 items."""
     if program_only:
@@ -1046,12 +1067,16 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
         source_manifest = {"schemaVersion": 1, "files": public_sources}
         payload["sources/SOURCE.json"] = (json.dumps(source_manifest, ensure_ascii=False, indent=2).encode("utf-8") + b"\n", None)
     shared_results = []
+    kept_local = []
     if layered:
         items = results_items(root)
         for item_id in dict.fromkeys(results):
             if item_id not in items:
                 raise ValueError("A selected result is no longer in the project. Review the list and share again.")
             for rel in items[item_id]["files"]:
+                if community and community_refuses(rel):
+                    kept_local.append(rel)
+                    continue
                 data = (root / rel).read_bytes()
                 if rel in payload:
                     raise ValueError(f"More than one file maps to {rel}")
@@ -1075,7 +1100,7 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
         if Path(name).suffix.lower() not in text_suffixes:
             continue
         content = data.decode("utf-8", errors="replace")
-        if Path(name).suffix.lower() in {".json", ".qsf"}:
+        if Path(name).suffix.lower() in {".json", ".qsf", ".ipynb"}:
             try:
                 content = json.loads(content)
             except ValueError:
@@ -1098,6 +1123,7 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
     if layered:
         result["layer"] = layer
         result["results"] = shared_results
+        result["keptLocal"] = sorted(kept_local)
         result["getFromSource"] = meta.get("getFromSource", [])
     if program_only or (paired and layered):
         result["withheldEvidenceQuotes"] = {
@@ -1137,6 +1163,7 @@ if __name__ == "__main__":
     parser.add_argument("--held-texts", help="JSON file {held id: restored text} used only to check files for held wording")
     parser.add_argument("--library-validated", help="SHA-256 of protocol.json the app confirmed as the Validated library version")
     parser.add_argument("--plan", action="store_true", help="Print what each layer would contain; write nothing")
+    parser.add_argument("--community", action="store_true", help="For the community library: leave result files it refuses on this computer")
     args = parser.parse_args()
     held = read_json(Path(args.held_texts)) if args.held_texts else None
     held = held if isinstance(held, dict) else None
@@ -1148,7 +1175,7 @@ if __name__ == "__main__":
     try:
         print(json.dumps(export(Path.cwd(), args.output, args.include_paper, program_only=args.program_only, layer=args.layer,
                                 results=args.results, checks_passed=args.checks_passed, held_texts=held,
-                                library_attested=args.library_validated)))
+                                library_attested=args.library_validated, community=args.community)))
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
