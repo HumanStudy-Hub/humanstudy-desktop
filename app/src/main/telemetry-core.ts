@@ -695,7 +695,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     const acct = currentAcct()
     if (!acct) return
     if (!force && now() < nextAttemptAt) return
-    if (!queue.some((e) => e.acct === acct)) return
+    if (!queue.some((e) => e.acct === acct && !e.refused)) return
     let auth: TelemetryAuth | null
     try {
       auth = await deps.auth()
@@ -727,7 +727,8 @@ export function createTelemetry(deps: TelemetryDeps) {
     }
     const skipped = new Set<string>()
     for (;;) {
-      if (stopRequested) break
+      // stop when consent is being withdrawn, or the account changed or signed out mid-flush
+      if (stopRequested || currentAcct() !== acct) break
       const single = singles > 0
       const batch = queue.filter((e) => e.acct === acct && !e.refused && !deferred.has(e.row.id) && !skipped.has(e.row.id)).slice(0, single ? 1 : MAX_BATCH)
       if (!batch.length) break

@@ -1101,13 +1101,51 @@ await test('set-aside rows do not count toward the auto-flush threshold', async 
   const { t } = make({ server })
   await t.setConsent({ usage: true, content: false })
   const rows = []
-  for (let i = 0; i < 12; i++) rows.push(t.track('view.open', { target: `v${i}` }))
-  for (let i = 0; i < 12; i += 2) bad.add(rows[i].id)
+  for (let i = 0; i < 2 * FLUSH_AT + 20; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (let i = 0; i < rows.length - 1; i += 2) bad.add(rows[i].id)
   await t.flush({ force: true })
+  assert.match(t.status().lastError, new RegExp(`${FLUSH_AT + 10} event\\(s\\) the server refused`))
   const before = server.calls.length
   t.track('view.open', { target: 'one more' })
   await new Promise((r) => setTimeout(r, 5))
   assert.equal(server.calls.length, before, 'one new event does not trigger an upload')
+})
+
+await test('signing out or switching account stops a running isolation', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const inner = server.fetch
+  let ctxRef
+  let singles = 0
+  server.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    if (body && body.length === 1 && ++singles === 1) ctxRef.email = 'other@example.org'
+    return inner(url, init)
+  }
+  const m = make({ server })
+  ctxRef = m.ctx
+  await m.t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 30; i++) rows.push(m.t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[0].id)
+  await m.t.flush({ force: true })
+  const one = server.calls.filter((c) => c.method === 'POST' && c.body.length === 1).length
+  assert.equal(one, 1, 'no further request for the previous account after the switch')
+})
+
+await test('a queue holding only set-aside rows makes no requests', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 4; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[1].id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  const before = server.calls.length
+  await t.flush({ force: true })
+  assert.equal(server.calls.length, before)
 })
 
 await test('withdrawal stops a running isolation before its next request', async () => {
