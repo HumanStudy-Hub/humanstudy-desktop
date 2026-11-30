@@ -2,7 +2,7 @@
 // or when it cannot. The work happens in the main process (src/main/study-transfer.ts); on the web edition the save
 // becomes a browser download and the picked or dropped file is uploaded first (web/browser-electron.ts).
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ShareLayer, ShareLayerState, SharePreview, ShareResult, StudyExportPreview, StudyTransferFailure } from '../../preload/types'
+import type { PublishPrepared, PublishProfile, PublishResult, ShareLayer, ShareLayerState, SharePreview, ShareResult, StudyExportPreview, StudyTransferFailure } from '../../preload/types'
 import { t } from '../i18n'
 import { WEB_EDITION } from '../edition'
 import { errorText } from './SettingsDialog'
@@ -41,12 +41,163 @@ export function shareErrorText(r: Extract<ShareResult, { ok: false }>): string {
   return r.detail ? t('share.err_detail', { detail: r.detail }) : t('share.err')
 }
 
+/** A failed publish in plain words. The Hub's own sentence is shown verbatim when it sent one. */
+export function publishErrorText(r: Extract<PublishResult, { ok: false }>): string {
+  if (r.message) return r.message
+  if (r.code === 'runtime') return t('share.why_runtime')
+  if (r.code === 'not-project') return t('transfer.err_not-project')
+  if (r.code === 'refused-files') return t('share.publish_refused', { files: (r.files ?? []).join(', ') })
+  if (r.code === 'private-content') return t('share.publish_err_private-content', { file: (r.files ?? [])[0] ?? 'CONTRIBUTION.json' })
+  if ((r.code === 'failed' || r.code === 'invalid') && r.detail) return t('share.publish_err_detail', { detail: r.detail })
+  const text = t(`share.publish_err_${r.code}`)
+  return r.detail && (r.code === 'upload' || r.code === 'hub') ? `${text} (${r.detail})` : text
+}
+
+/** Why the chosen layer cannot go to the community library, before anything is built; '' when it can. The Hub takes
+ *  a runnable experiment only as a draft whose sources all ship openly. (AI-trial pages are left on this computer.) */
+export function publishBlock(chosen: ShareLayerState, experiment: boolean): string {
+  if (experiment && chosen.validated === 'library') return t('share.publish_err_experiment-library')
+  if (experiment && (chosen.getFromSource ?? 0) > 0) return t('share.publish_err_experiment-held')
+  return ''
+}
+
+const NAME_KEY = 'humanstudy.publish.name'
+const rememberedName = (): string => { try { return localStorage.getItem(NAME_KEY) ?? '' } catch { return '' } }
+const rememberName = (name: string): void => { try { localStorage.setItem(NAME_KEY, name) } catch { /* a convenience only */ } }
+
+/** Publish to community. The ZIP is built when this opens; the user reviews its exact files, the name and the
+ *  affiliation, and only those bytes are uploaded. Submitting opens a public pull request right away. */
+function PublishConfirm({ dir, layer, results, busy, setBusy, onBack, onDone }: { dir: string; layer: ShareLayer; results: string[]; busy: boolean; setBusy(b: boolean): void; onBack(): void; onDone(): void }) {
+  const [profile, setProfile] = useState<PublishProfile | null>(null)
+  const [built, setBuilt] = useState<Extract<PublishPrepared, { ok: true }> | null>(null)
+  const [name, setName] = useState('')
+  const [affiliation, setAffiliation] = useState('')
+  const [reviewed, setReviewed] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [uncertain, setUncertain] = useState(false)
+  const [prUrl, setPrUrl] = useState('')
+  const [round, setRound] = useState(0)
+  const token = useRef('')
+  useEffect(() => {
+    let live = true
+    window.humanstudy.projects.publishProfile().then(
+      (p) => { if (live) { setProfile(p); setName((n) => n || p.name || rememberedName()); setAffiliation((a) => a || p.affiliation) } },
+      () => { if (live) setProfile({ signedIn: false, name: '', affiliation: '' }) },
+    )
+    return () => { live = false }
+  }, [])
+  useEffect(() => {
+    let live = true
+    setBuilt(null)
+    setReviewed(false)
+    setBusy(true)
+    window.humanstudy.projects.publishPrepare(dir, { layer, results }).then(
+      (r) => {
+        if (!live) { if (r.ok) void window.humanstudy.projects.publishDiscard(r.token); return }
+        if (r.ok) { token.current = r.token; setBuilt(r) } else setError(publishErrorText(r))
+      },
+      (e: unknown) => { if (live) setError(errorText(e, t('share.publish_err_failed'))) },
+    ).finally(() => { if (live) setBusy(false) })
+    return () => { live = false }
+  }, [dir, layer, results, round])
+  // A prepared ZIP that is not submitted is removed when the confirmation closes.
+  useEffect(() => () => { if (token.current) void window.humanstudy.projects.publishDiscard(token.current) }, [])
+  const finish = (url: string) => { token.current = ''; setPrUrl(url) }
+  const submit = async () => {
+    if (busy || !built || !reviewed || !name.trim() || !profile?.signedIn) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const r = await window.humanstudy.projects.publishSubmit(built.token, {
+        publicReviewed: true, again: uncertain,
+        contributor: { name: name.trim(), ...(affiliation.trim() ? { affiliation: affiliation.trim() } : {}) },
+      })
+      if (r.ok) { rememberName(name.trim()); return finish(r.prUrl) }
+      if (r.code === 'changed') { token.current = ''; setNotice(t('share.publish_changed')); setRound((n) => n + 1); return }
+      if (r.code === 'maybe-submitted') setUncertain(true)
+      setError(publishErrorText(r))
+    } catch (e) {
+      setError(errorText(e, t('share.publish_err_failed')))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const lookup = async () => {
+    if (busy || !built) return
+    setBusy(true)
+    try {
+      const r = await window.humanstudy.projects.publishLookup(built.token)
+      if (r.ok) return finish(r.prUrl)
+      setError(publishErrorText(r))
+    } catch (e) {
+      setError(errorText(e, t('share.publish_err_failed')))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (prUrl) return (
+    <>
+      <p className="transfer-text">{t('share.published')}</p>
+      <p className="small muted transfer-file">{prUrl}</p>
+      <div className="row-end">
+        <button className="ghost" onClick={() => void window.humanstudy.community.openExternal(prUrl)}>{t('share.published_open')}</button>
+        <button className="primary" autoFocus onClick={onDone}>{t('transfer.done')}</button>
+      </div>
+    </>
+  )
+  return (
+    <>
+      <h3 className="transfer-label">{t('share.publish')}</h3>
+      <p className="small transfer-hint">{t('share.publish_hint')}</p>
+      {notice && <p className="small">{notice}</p>}
+      {!built && !error && <p className="muted small">{t('transfer.preparing')}</p>}
+      {built && (
+        <details className="small transfer-size" open>
+          <summary>{t('share.file_list', { n: built.files.length })}</summary>
+          <ul className="transfer-list">
+            {built.files.map((f) => <li key={f}><span className="transfer-file">{f}</span></li>)}
+            {built.keptLocal.map((f) => <li key={f}><span className="transfer-file muted">{f}</span><span className="muted small">{t('share.publish_kept_local')}</span></li>)}
+          </ul>
+        </details>
+      )}
+      {profile && !profile.signedIn && <p className="home-error">{t('share.publish_err_not-signed-in')}</p>}
+      {profile?.signedIn && built && (
+        <>
+          <label className="small">
+            {t('share.publish_name')}
+            <input type="text" value={name} maxLength={200} disabled={busy} onChange={(e) => setName(e.target.value)} autoFocus={!name} />
+          </label>
+          <label className="small">
+            {t('share.publish_affiliation')}
+            <input type="text" value={affiliation} maxLength={300} disabled={busy} onChange={(e) => setAffiliation(e.target.value)} />
+          </label>
+          <label className="small">
+            <input type="checkbox" checked={reviewed} disabled={busy} onChange={(e) => setReviewed(e.target.checked)} />
+            {' '}{t('share.publish_reviewed')}
+          </label>
+        </>
+      )}
+      {error && <p className="home-error">{error}</p>}
+      <div className="row-end">
+        <button className="ghost" onClick={onBack} disabled={busy}>{t('share.publish_back')}</button>
+        {uncertain && <button className="ghost" onClick={() => void lookup()} disabled={busy}>{t('share.publish_check')}</button>}
+        <button className="primary" onClick={() => void submit()} disabled={busy || !built || !profile?.signedIn || !reviewed || !name.trim()}>
+          {busy && built ? t('share.publishing') : t(uncertain ? 'share.publish_again' : 'share.publish_submit')}
+        </button>
+      </div>
+    </>
+  )
+}
+
 /** Sharing in three layers: the study overview, the runnable experiment, and ticked results and materials. */
 function ShareChoices({ dir, busy, setBusy, onSaved, onCancel }: { dir: string; busy: boolean; setBusy(b: boolean): void; onSaved(name: string): void; onCancel(): void }) {
   const [plan, setPlan] = useState<SharePreview | null>(null)
   const [layer, setLayer] = useState<ShareLayer>('overview')
   const [ticked, setTicked] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState('')
+  const [publishing, setPublishing] = useState(false)
   useEffect(() => {
     let live = true
     window.humanstudy.projects.sharePreview(dir).then(
@@ -81,6 +232,14 @@ function ShareChoices({ dir, busy, setBusy, onSaved, onCancel }: { dir: string; 
       setBusy(false)
     }
   }
+  const experiment = Boolean(plan && layer === 'experiment' && plan.experiment.available)
+  const blocked = chosen?.available ? publishBlock(chosen, experiment) : ''
+  const tickedIds = useMemo(() => [...ticked].sort(), [ticked])
+  if (publishing && plan && chosen?.available) return (
+    <>
+      <PublishConfirm dir={dir} layer={experiment ? 'experiment' : 'overview'} results={tickedIds} busy={busy} setBusy={setBusy} onBack={() => setPublishing(false)} onDone={onCancel} />
+    </>
+  )
   const resultName = (id: string, kind: string) => kind === 'trial' ? t('share.trial', { name: id.split('/').pop() ?? id }) : id.replace(/^artifacts\//, '')
   return (
     <>
@@ -136,11 +295,15 @@ function ShareChoices({ dir, busy, setBusy, onSaved, onCancel }: { dir: string; 
             </details>
           )}
           <p className="small muted transfer-size">{t('share.never')}</p>
+          {blocked && <p className="small muted">{blocked}</p>}
         </>
       )}
       {error && <p className="home-error">{error}</p>}
       <div className="row-end">
         <button className="ghost" onClick={onCancel} disabled={busy}>{t('home.cancel')}</button>
+        <button className="ghost" onClick={() => setPublishing(true)} disabled={!chosen?.available || busy || Boolean(blocked)} title={blocked || undefined}>
+          {t('share.publish')}
+        </button>
         <button className="primary" onClick={() => void save()} disabled={!chosen?.available || busy}>
           {busy ? t('transfer.saving') : t('share.save')}
         </button>

@@ -279,6 +279,30 @@ export interface ShareResultItem { id: string; kind: 'trial' | 'material'; files
 export interface SharePreview { overview: ShareLayerState; experiment: ShareLayerState; results: ShareResultItem[] }
 export interface ShareOptions { layer: ShareLayer; results: string[] }
 export type ShareResult = { ok: true; savedPath: string; bytes: number; files: number } | { ok: false; code: 'not-project' | 'runtime' | 'failed'; detail?: string }
+/** "Publish to community" (main/community-publish.ts). The ZIP is built once when the confirmation opens; exactly
+ *  those bytes are uploaded after the user confirms them. Submitting opens a public GitHub pull request. */
+export type PublishFailureCode =
+  | 'not-project' | 'runtime' | 'failed' | 'not-signed-in' | 'not-reviewed' | 'no-name' | 'no-paper' | 'too-large'
+  | 'refused-files' | 'experiment-held' | 'experiment-library' | 'invalid' | 'private-content' | 'changed'
+  | 'maybe-submitted' | 'unknown-token' | 'upload' | 'hub' | 'offline'
+export type PublishResult =
+  /** `recovered`: the answer was lost, and the pull request was found among the account's submissions. */
+  | { ok: true; prUrl: string; id: string; recovered?: boolean }
+  /** `message`: the Hub's own sentence, shown verbatim; `detail`: a plain reason or a short code; `files`: paths. */
+  | { ok: false; code: PublishFailureCode; message?: string; detail?: string; files?: string[] }
+/** The built ZIP awaiting confirmation: its exact file list, and ticked result files kept on this computer. */
+export type PublishPrepared =
+  | { ok: true; token: string; files: string[]; keptLocal: string[]; bytes: number }
+  | Extract<PublishResult, { ok: false }>
+export interface PublishSubmitOptions {
+  /** "I reviewed these public files" (the Hub's `publicReviewed`); must be exactly true. */
+  publicReviewed: boolean
+  contributor: { name: string; affiliation?: string }
+  /** After `maybe-submitted`: the user chose to submit again anyway. */
+  again?: boolean
+}
+/** Prefill for the publish confirmation, from the Hub account. */
+export interface PublishProfile { signedIn: boolean; name: string; affiliation: string }
 
 /** Project sync (main/project-sync.ts): the status shown next to a project when signed in. */
 export type ProjectSyncStatus = 'synced' | 'syncing' | 'not-synced' | 'conflict-copy' | 'behind' | 'deleted' | 'too-large' | 'other-account'
@@ -473,6 +497,16 @@ export interface HumanStudyApi {
     sharePreview(dir: string): Promise<SharePreview>
     /** Asks where to save (online: the browser downloads it) and writes the share ZIP; null when cancelled. */
     shareStudy(dir: string, options: ShareOptions): Promise<ShareResult | null>
+    /** Whether the account is signed in, and its saved contributor name and affiliation. */
+    publishProfile(): Promise<PublishProfile>
+    /** Builds the community ZIP for this layer and results and holds it for confirmation. */
+    publishPrepare(dir: string, options: ShareOptions): Promise<PublishPrepared>
+    /** Uploads exactly the prepared ZIP (rebuilt first to check the project has not changed) and opens the review PR. */
+    publishSubmit(token: string, options: PublishSubmitOptions): Promise<PublishResult>
+    /** After `maybe-submitted`: looks for the submission among the account's contributions. */
+    publishLookup(token: string): Promise<PublishResult>
+    /** Removes a prepared ZIP that will not be submitted. */
+    publishDiscard(token: string): Promise<void>
     /** Picks a downloaded study file (online: uploads it); null when cancelled. */
     pickStudy(): Promise<string | null>
     /** Opens a downloaded study as a new project; never changes an existing one. */

@@ -133,11 +133,13 @@ export function selectedResults(requested: unknown, preview: SharePreview): stri
 
 /** Writes the share ZIP for one layer plus the ticked results to `target`. The exporter writes it into the
  *  confined run's scratch folder (removed afterwards), so no copy ever sits in the project. */
-export async function shareExport(rt: ShareRuntime, project: string, layer: ShareLayer, results: string[], target: string): Promise<{ files: string[]; bytes: number }> {
+export async function shareExport(rt: ShareRuntime, project: string, layer: ShareLayer, results: string[], target: string,
+  opts: { community?: boolean } = {}): Promise<{ files: string[]; bytes: number; keptLocal: string[] }> {
   const name = `share-${randomUUID()}.zip`
-  const out = await runExporter(rt, project, ['--layer', layer, ...results.flatMap((id) => ['--results', id]), '--output', '@home/' + name],
-    async (home) => { await copyFile(join(home, name), target) }) as { publicFiles?: unknown }
-  return { files: strings(out?.publicFiles), bytes: (await stat(target)).size }
+  // community: result files the community library refuses (AI-trial pages and data) stay on this computer.
+  const out = await runExporter(rt, project, ['--layer', layer, ...results.flatMap((id) => ['--results', id]), ...(opts.community ? ['--community'] : []), '--output', '@home/' + name],
+    async (home) => { await copyFile(join(home, name), target) }) as { publicFiles?: unknown; keptLocal?: unknown }
+  return { files: strings(out?.publicFiles), bytes: (await stat(target)).size, keptLocal: strings(out?.keptLocal) }
 }
 
 const sha256 = (b: Buffer | string): string => createHash('sha256').update(b).digest('hex')
