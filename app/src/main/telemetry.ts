@@ -65,11 +65,6 @@ export function getTelemetry(): Telemetry {
         appendFileSync(files.queue(), lines, { mode: 0o600 })
       },
       writeQueue: (content) => write(files.queue(), content),
-      appendRejected: (lines) => {
-        mkdirSync(dir(), { recursive: true })
-        appendFileSync(join(dir(), 'telemetry-rejected.jsonl'), lines, { mode: 0o600 })
-      },
-      clearRejected: () => rmSync(join(dir(), 'telemetry-rejected.jsonl'), { force: true }),
       readRecent: () => readJson<TelemetryRecent[]>(files.recent()) ?? [],
       writeRecent: (r) => write(files.recent(), JSON.stringify(r)),
     },
