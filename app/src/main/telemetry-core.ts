@@ -34,7 +34,7 @@ const MAX_BACKOFF_MS = 10 * 60_000
 const REFUSED = new Set([400, 413, 422])
 /** PostgREST codes for a row whose own value breaks a rule: data exceptions (22xxx) and check violations (23514). */
 const ROW_ERROR = /^(22[0-9A-Z]{3}|23514)$/
-/** Value-level refusals in one run, with nothing accepted yet, after which the refusal counts as request-wide. */
+/** Consecutive value-level refusals (since the last acceptance) after which the refusal counts as request-wide. */
 const MAX_UNPROVEN = 20
 /** Single-row requests one flush may make while isolating refused rows; the next flush continues. */
 export const MAX_SINGLE_POSTS = 400
@@ -657,7 +657,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     recent.push({ row, status: 'pending' })
     if (recent.length > RECENT_CAP) recent = recent.slice(-RECENT_CAP)
     saveRecent()
-    if (queue.filter((e) => e.acct === acct).length >= FLUSH_AT) void flush()
+    if (queue.filter((e) => e.acct === acct && !e.refused).length >= FLUSH_AT) void flush()
   }
 
   function build(type: string, opts: TelemetryTrackOptions, ctx: { projectDir?: string }, content: boolean): TelemetryRow | null {
@@ -776,7 +776,8 @@ export function createTelemetry(deps: TelemetryDeps) {
       } else if (REFUSED.has(res.status) && single && ROW_ERROR.test(await errorCode(res))) {
         candidates.push({ e: batch[0], status: res.status })
         skipped.add(batch[0].row.id)
-        if (!runAccepted && candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
+        // a long streak of refusals since the last acceptance looks like a server-side change, not bad rows
+        if (candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
       } else {
         fail(`server returned ${res.status}`)
         candidates = []

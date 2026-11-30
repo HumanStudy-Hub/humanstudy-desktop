@@ -1082,6 +1082,34 @@ await test('twenty refused rows ahead of a valid one still drain', async () => {
   assert.match(t.status().lastError, /20 event\(s\) the server refused/)
 })
 
+await test('a long streak of refusals between two accepted rows sets nothing aside', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 24; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (const r of rows.slice(1, 22)) bad.add(r.id) // 21 refusals after v0, then v22 and v23 accepted
+  await t.flush({ force: true })
+  assert.doesNotMatch(t.status().lastError, /refused/)
+  assert.ok(t.status().pending >= 21, 'the streak stays pending for a later retry')
+})
+
+await test('set-aside rows do not count toward the auto-flush threshold', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 12; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (let i = 0; i < 12; i += 2) bad.add(rows[i].id)
+  await t.flush({ force: true })
+  const before = server.calls.length
+  t.track('view.open', { target: 'one more' })
+  await new Promise((r) => setTimeout(r, 5))
+  assert.equal(server.calls.length, before, 'one new event does not trigger an upload')
+})
+
 await test('withdrawal stops a running isolation before its next request', async () => {
   const bad = new Set()
   let release
