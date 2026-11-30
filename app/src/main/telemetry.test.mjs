@@ -904,12 +904,12 @@ await test('an over-long duration queued by an older version is capped on load',
   assert.equal(sent.metadata.duration_ms_uncapped, 126_359_118)
 })
 
-function refusingServer(isBad, status = 400) {
+function refusingServer(isBad, status = 400, body = '{"code":"23514"}') {
   const server = stubServer()
   server.fetch = async (url, init = {}) => {
     const body = init.body ? JSON.parse(init.body) : null
     server.calls.push({ url, method: init.method, body })
-    if (init.method === 'POST' && body.some(isBad)) return new Response('{"code":"23514"}', { status })
+    if (init.method === 'POST' && body.some(isBad)) return new Response(body, { status })
     return new Response(null, { status: 201 })
   }
   return server
@@ -944,18 +944,17 @@ for (const status of [400, 413, 422]) {
   })
 }
 
-await test('a request-wide 400 or 413 sets nothing aside and costs three requests per flush', async () => {
-  for (const status of [400, 413]) {
-    const server = refusingServer(() => true, status)
+await test('a request-wide 400 or 413 sets nothing aside and costs two requests per flush', async () => {
+  for (const [status, body] of [[400, '{"code":"PGRST204","message":"Could not find the column"}'], [413, '<html>Payload Too Large</html>']]) {
+    const server = refusingServer(() => true, status, body)
     const { t } = make({ server })
     await t.setConsent({ usage: true, content: false })
     for (let i = 0; i < 300; i++) t.track('view.open', { target: `v${i}` })
     const pending = t.status().pending
     server.calls.length = 0
     await t.flush({ force: true })
-    assert.equal(server.calls.length, 3, 'the batch, then its newest row alone, then its oldest')
+    assert.equal(server.calls.length, 2, 'the batch, then its first row alone')
     assert.equal(server.calls[1].body.length, 1)
-    assert.equal(server.calls[2].body.length, 1)
     assert.equal(t.status().pending, pending, 'every row is still pending')
     assert.match(t.status().lastError, new RegExp(String(status)))
   }
@@ -987,6 +986,34 @@ await test('a refused newest row is not mistaken for a request-wide error', asyn
   assert.match(t.status().lastError, /1 event\(s\) the server refused/)
   const ids = accepted(server, (r) => bad.has(r.id))
   assert.equal(new Set(ids).size, ids.length, 'no row delivered twice')
+})
+
+await test('bad rows at both ends of a batch, and between good ones, never block the queue', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 12; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (const i of [1, 5, 12]) bad.add(rows[i]?.id ?? rows[rows.length - 1].id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.match(t.status().lastError, /3 event\(s\) the server refused/)
+})
+
+await test('a large backlog with many refused rows is paced across flushes', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 2000; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (let i = 0; i < 2000; i += 200) bad.add(rows[i].id)
+  server.calls.length = 0
+  await t.flush({ force: true })
+  assert.ok(server.calls.length <= core.MAX_SINGLE_POSTS + 20, `bounded: ${server.calls.length}`)
+  for (let i = 0; i < 20 && t.status().pending; i++) await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
 })
 
 await test('refused rows of one account never affect another account on the same computer', async () => {

@@ -32,6 +32,18 @@ export const MAX_DURATION_MS = 86_400_000
 const MAX_BACKOFF_MS = 10 * 60_000
 /** Responses that refuse the request body (not the server's health); see doFlush. */
 const REFUSED = new Set([400, 413, 422])
+/** PostgREST codes for a row that breaks a column rule: data exceptions (22xxx) and constraint violations (23xxx). */
+const ROW_ERROR = /^2[23][0-9A-Z]{3}$/
+/** Single-row requests one flush may make while isolating refused rows; the next flush continues. */
+export const MAX_SINGLE_POSTS = 400
+async function errorCode(res: Response): Promise<string> {
+  try {
+    const body = (await res.clone().json()) as { code?: unknown }
+    return typeof body?.code === 'string' ? body.code : ''
+  } catch {
+    return ''
+  }
+}
 
 /**
  * Events whose payload is the researcher's own work (messages, tool calls, program versions,
@@ -572,7 +584,7 @@ export function createTelemetry(deps: TelemetryDeps) {
   st.writeState(state)
   const sessionId = randomUUID()
   let queue: QueueEntry[] = parseQueue(st.readQueue())
-  let recent: TelemetryRecent[] = st.readRecent().slice(-RECENT_CAP).map((r) => (r && r.row ? { ...r, row: capDuration(r.row) } : r))
+  let recent: TelemetryRecent[] = st.readRecent().slice(-RECENT_CAP).map((r) => (r && r.row && r.status === 'pending' ? { ...r, row: capDuration(r.row) } : r))
   let failures = 0
   let nextAttemptAt = 0
   let lastError: string | undefined
@@ -690,18 +702,18 @@ export function createTelemetry(deps: TelemetryDeps) {
     if (!auth) return
     const deferred = new Set<string>()
     // After a 400/413/422 on a batch, one bad row must never hold every later event back (it did: one
-    // over-long session from October blocked a queue for weeks). First the batch's newest row is sent
-    // alone, then (if refused) the oldest: if the server refuses both, the error is request-wide (proxy
-    // limit, schema), nothing is set aside and the usual backoff applies. If it is accepted, the rest go one at a time and only a row the
-    // server refuses on its own is set aside (it stays queued for its account, but is not sent again).
-    let mode: 'batch' | 'probe' | 'probe2' | 'single' = 'batch'
-    let probe: QueueEntry | null = null
-    let firstProbe: QueueEntry | null = null
-    let firstProbeStatus = 0
+    // over-long session from October blocked a queue for weeks). The batch's rows then go one at a time.
+    // A row is set aside (kept queued for its account, not sent again) only when the server says the row
+    // itself breaks a column rule (PostgREST data/constraint codes 22xxx/23xxx), or when the server has
+    // already accepted a row in this flush. Otherwise the refusal is treated as request-wide (proxy limit,
+    // schema change): nothing is set aside and the usual backoff applies.
     let singles = 0
+    let accepted = false
+    let budget = MAX_SINGLE_POSTS
     for (;;) {
-      const batch = (mode === 'probe' || mode === 'probe2') && probe ? [probe]
-        : queue.filter((e) => e.acct === acct && !e.refused && !deferred.has(e.row.id)).slice(0, mode === 'single' ? 1 : MAX_BATCH)
+      const single = singles > 0
+      if (single && budget-- <= 0) { nextAttemptAt = now() + FLUSH_INTERVAL_MS; break }
+      const batch = queue.filter((e) => e.acct === acct && !e.refused && !deferred.has(e.row.id)).slice(0, single ? 1 : MAX_BATCH)
       if (!batch.length) break
       const ids = new Set(batch.map((e) => e.row.id))
       let res: Response
@@ -721,12 +733,9 @@ export function createTelemetry(deps: TelemetryDeps) {
         fail((e as Error).message || 'network error')
         break
       }
-      const was = mode
-      if (was === 'probe' || was === 'probe2') mode = singles > 0 ? 'single' : 'batch'
-      else if (was === 'single' && --singles <= 0) mode = 'batch'
+      if (single) singles--
       if (res.ok) {
-        // the server accepts rows, so the first probe was refused on its own
-        if (was === 'probe2' && firstProbe) firstProbe.refused = firstProbeStatus
+        accepted = true
         removeIds(ids, 'sent')
         state.sent += ids.size
         state.lastSentAt = new Date(now()).toISOString()
@@ -737,19 +746,11 @@ export function createTelemetry(deps: TelemetryDeps) {
         // A server still using the 30-day policy must not hold up recent records.
         // Old records remain queued and are attempted again on a later flush.
         for (const e of batch) if (Date.parse(e.row.occurred_at) < now() - MAX_AGE_MS) deferred.add(e.row.id)
-      } else if (REFUSED.has(res.status) && was === 'batch' && batch.length > 1) {
-        mode = 'probe'
-        probe = batch[batch.length - 1]
-        singles = batch.length - 1
-      } else if (REFUSED.has(res.status) && was === 'probe' && singles > 0) {
-        firstProbe = batch[0]
-        firstProbeStatus = res.status
-        probe = queue.find((e) => e.acct === acct && !e.refused && !deferred.has(e.row.id) && e !== firstProbe) ?? null
-        if (!probe) { fail(`server returned ${res.status}`); break }
-        mode = 'probe2'
-        singles--
-      } else if (REFUSED.has(res.status) && was === 'single') {
+      } else if (REFUSED.has(res.status) && !single && batch.length > 1) {
+        singles = batch.length
+      } else if (REFUSED.has(res.status) && (single || batch.length === 1) && (accepted || ROW_ERROR.test(await errorCode(res)))) {
         batch[0].refused = res.status
+        recent = recent.map((r) => (r.row.id === batch[0].row.id && r.status === 'pending' ? { ...r, status: 'dropped' } : r))
       } else {
         fail(`server returned ${res.status}`)
         break
