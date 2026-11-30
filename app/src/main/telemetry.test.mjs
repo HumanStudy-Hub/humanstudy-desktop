@@ -28,7 +28,7 @@ const agentMod = await import(pathToFileURL(join(out, 'research-agent.js')).href
 rmSync(out, { recursive: true, force: true })
 const { createReplay, DISK_CAP } = replayMod
 const { programDiff } = core
-const { createTelemetry, sanitizeEvent, CONSENT_VERSION, FLUSH_AT, QUEUE_CAP, MAX_BATCH, FLUSH_INTERVAL_MS } = core
+const { createTelemetry, sanitizeEvent, CONSENT_VERSION, FLUSH_AT, QUEUE_CAP, MAX_BATCH, FLUSH_INTERVAL_MS, MAX_DURATION_MS } = core
 
 const SB = 'https://sb.test'
 const EMAIL = 'Researcher@Example.org'
@@ -876,6 +876,80 @@ await test('full-width digits are enumerators too, and stripping is linear on ho
     assert.ok(ms < 100, `took ${ms.toFixed(0)} ms`)
   }
   assert.equal(stripEnumerators('### Q1'), '')
+})
+
+
+// ---- a refused row never blocks the queue ----------------------------------------------
+await test('a duration over 24 h is capped to the server limit and its real length kept in metadata', async () => {
+  const { t } = make()
+  await t.setConsent({ usage: true, content: false })
+  const row = t.track('app.session_end', { durationMs: 35 * 3_600_000 })
+  assert.equal(row.duration_ms, MAX_DURATION_MS)
+  assert.equal(row.metadata.duration_ms_uncapped, 35 * 3_600_000)
+  assert.equal(t.track('app.session_end', { durationMs: 1000 }).metadata.duration_ms_uncapped, undefined)
+})
+
+await test('an over-long duration queued by an older version is capped on load', async () => {
+  const first = make()
+  await first.t.setConsent({ usage: true, content: false })
+  first.t.track('app.session_end', { durationMs: 1000 })
+  const lines = first.storage.s.queue.trim().split('\n').map((l) => JSON.parse(l))
+  lines.find((l) => l.row.event_type === 'app.session_end').row.duration_ms = 126_359_118 // as written by 0.6.3, which clamped only at 2^31-1
+  first.storage.s.queue = lines.map((l) => JSON.stringify(l)).join('\n') + '\n'
+  const server = stubServer()
+  const again = make({ storage: first.storage, server })
+  await again.t.flush({ force: true })
+  const sent = posted(server).find((r) => r.event_type === 'app.session_end')
+  assert.equal(sent.duration_ms, MAX_DURATION_MS)
+  assert.equal(sent.metadata.duration_ms_uncapped, 126_359_118)
+})
+
+await test('one row the server refuses (400) is set aside and every other row is delivered', async () => {
+  const storage = memoryStorage()
+  const rejected = []
+  storage.appendRejected = (l) => rejected.push(l)
+  storage.clearRejected = () => rejected.splice(0)
+  const server = stubServer()
+  const bad = new Set()
+  server.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    server.calls.push({ url, method: init.method, body })
+    if (init.method === 'POST' && body.some((r) => bad.has(r.id))) return new Response('{"code":"23514"}', { status: 400 })
+    return new Response(null, { status: 201 })
+  }
+  const { t } = make({ storage, server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 30; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[0].id)
+  await t.flush({ force: true })
+  const delivered = new Set(server.calls.filter((c) => c.method === 'POST' && c.body.every((r) => !bad.has(r.id))).flatMap((c) => c.body.map((r) => r.id)))
+  for (const r of rows.slice(1)) assert.ok(delivered.has(r.id), 'every good row is delivered')
+  assert.equal(t.status().pending, 0, 'nothing is left blocking the queue')
+  assert.equal(rejected.length, 1)
+  assert.equal(JSON.parse(rejected[0]).row.id, rows[0].id)
+  assert.match(t.status().lastError, /refused/)
+  // a later event flows normally
+  t.track('view.open', { target: 'later' })
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  // Delete my data also clears the set-aside row
+  await t.deleteMyData()
+  assert.equal(rejected.length, 0)
+})
+
+await test('a 5xx still stops and retries later, without setting rows aside', async () => {
+  const storage = memoryStorage()
+  const rejected = []
+  storage.appendRejected = (l) => rejected.push(l)
+  const { t, server } = make({ storage })
+  await t.setConsent({ usage: true, content: false })
+  t.track('view.open', { target: 'a' })
+  server.status = 503
+  await t.flush({ force: true })
+  assert.ok(t.status().pending > 0)
+  assert.equal(rejected.length, 0)
+  assert.match(t.status().lastError, /503/)
 })
 
 console.log(`\n${passed} passed`)

@@ -27,6 +27,8 @@ export const QUEUE_CAP = 5_000
 export const RECENT_CAP = 100
 /** Server accepts occurred_at within the last 30 days; keep an hour of margin. */
 export const MAX_AGE_MS = 30 * 86_400_000 - 3_600_000
+/** The server's limit for duration_ms (desktop_events and research_events both check 0..24 h). */
+export const MAX_DURATION_MS = 86_400_000
 const MAX_BACKOFF_MS = 10 * 60_000
 
 /**
@@ -54,6 +56,8 @@ export interface StoredState {
   consent?: StoredConsent
   sent: number
   lastSentAt?: string
+  /** Rows the server refused on their own, moved out of the queue to telemetry-rejected.jsonl. */
+  rejected?: number
 }
 interface QueueEntry {
   acct: string
@@ -74,6 +78,9 @@ export interface TelemetryStorage {
   readQueue(): string
   appendQueue(lines: string): void
   writeQueue(content: string): void
+  /** Rows the server refused on their own (400/413/422), kept locally so the queue keeps moving. */
+  appendRejected?(lines: string): void
+  clearRejected?(): void
   readRecent(): TelemetryRecent[]
   writeRecent(r: TelemetryRecent[]): void
 }
@@ -471,9 +478,12 @@ export function sanitizeEvent(
   if (conversation && !ctx.content) return null
   const target = typeof opts.target === 'string' && opts.target ? scrubString(opts.target, ctx).slice(0, 160) : null
   const d = opts.durationMs
-  const duration = typeof d === 'number' && Number.isFinite(d) ? Math.min(Math.max(0, Math.round(d)), 2_147_483_647) : null
+  const raw = typeof d === 'number' && Number.isFinite(d) ? Math.max(0, Math.round(d)) : null
+  const duration = raw === null ? null : Math.min(raw, MAX_DURATION_MS)
   let metadata = (cleanValue(opts.metadata ?? {}, ctx, conversation, 0) ?? {}) as Record<string, unknown>
   if (typeof metadata !== 'object' || Array.isArray(metadata)) metadata = {}
+  // A session left open for days is real; keep its length without breaking the server's 24 h check.
+  if (raw !== null && raw > MAX_DURATION_MS) metadata = { ...metadata, duration_ms_uncapped: raw }
 
   const pid = typeof opts.projectId === 'string' && opts.projectId.length >= 8 && opts.projectId.length <= 80 ? opts.projectId : null
   const platform = ['darwin', 'win32', 'linux'].includes(base.platform) ? base.platform : 'linux'
@@ -574,12 +584,20 @@ export function createTelemetry(deps: TelemetryDeps) {
       if (!line.trim()) continue
       try {
         const e = JSON.parse(line) as QueueEntry
-        if (e && typeof e.acct === 'string' && e.row && typeof e.row.id === 'string') out.push(e)
+        if (e && typeof e.acct === 'string' && e.row && typeof e.row.id === 'string') out.push(capQueuedDuration(e))
       } catch {
         /* a torn last line from a crash */
       }
     }
     return out
+  }
+  /** Rows queued by older versions could carry a duration over the server's limit (one such row blocked a whole queue). */
+  function capQueuedDuration(e: QueueEntry): QueueEntry {
+    const d = e.row.duration_ms
+    if (typeof d !== 'number' || (Number.isInteger(d) && d >= 0 && d <= MAX_DURATION_MS)) return e
+    const fixed = Number.isFinite(d) ? Math.min(Math.max(0, Math.round(d)), MAX_DURATION_MS) : null
+    const metadata = e.row.metadata && typeof e.row.metadata === 'object' && !Array.isArray(e.row.metadata) ? e.row.metadata : {}
+    return { ...e, row: { ...e.row, duration_ms: fixed, metadata: Number.isFinite(d) && d > MAX_DURATION_MS ? { ...metadata, duration_ms_uncapped: Math.round(d) } : metadata } }
   }
   const saveQueue = (): void => st.writeQueue(queue.map((e) => JSON.stringify(e)).join('\n') + (queue.length ? '\n' : ''))
   const saveState = (): void => st.writeState(state)
@@ -670,8 +688,12 @@ export function createTelemetry(deps: TelemetryDeps) {
     }
     if (!auth) return
     const deferred = new Set<string>()
+    // After a 400/413/422 on a batch, rows go one at a time until each refused row is isolated, so one
+    // bad row can never hold every later event back (it did: one over-long session from Oct blocked a queue for weeks).
+    let isolating = 0
+    let rejectedNow = 0
     for (;;) {
-      const batch = queue.filter((e) => e.acct === acct && !deferred.has(e.row.id)).slice(0, MAX_BATCH)
+      const batch = queue.filter((e) => e.acct === acct && !deferred.has(e.row.id)).slice(0, isolating > 0 ? 1 : MAX_BATCH)
       if (!batch.length) break
       const ids = new Set(batch.map((e) => e.row.id))
       let res: Response
@@ -691,6 +713,7 @@ export function createTelemetry(deps: TelemetryDeps) {
         fail((e as Error).message || 'network error')
         break
       }
+      if (isolating > 0) isolating--
       if (res.ok) {
         removeIds(ids, 'sent')
         state.sent += ids.size
@@ -702,11 +725,25 @@ export function createTelemetry(deps: TelemetryDeps) {
         // A server still using the 30-day policy must not hold up recent records.
         // Old records remain queued and are attempted again on a later flush.
         for (const e of batch) if (Date.parse(e.row.occurred_at) < now() - MAX_AGE_MS) deferred.add(e.row.id)
+      } else if ([400, 413, 422].includes(res.status) && deps.storage.appendRejected && batch.length > 1) {
+        isolating = batch.length
+      } else if ([400, 413, 422].includes(res.status) && deps.storage.appendRejected) {
+        try {
+          deps.storage.appendRejected(JSON.stringify({ ...batch[0], status: res.status, rejected_at: new Date(now()).toISOString() }) + '\n')
+        } catch (e) {
+          // Never drop a row that could not be kept locally: stop and retry later, as before.
+          fail(`server returned ${res.status}; ${(e as Error).message || 'could not keep the refused event locally'}`)
+          break
+        }
+        removeIds(ids, 'dropped')
+        state.rejected = (state.rejected ?? 0) + 1
+        rejectedNow++
       } else {
         fail(`server returned ${res.status}`)
         break
       }
     }
+    if (rejectedNow && !lastError) lastError = `${rejectedNow} event(s) the server refused were kept on this computer`
     if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`)
     saveQueue()
     saveState()
@@ -737,6 +774,8 @@ export function createTelemetry(deps: TelemetryDeps) {
       // Withdrawal: discard what was not sent yet, record the withdrawal, send it, then stop.
       queue = queue.filter((e) => e.acct !== acct)
       recent = recent.map((r) => (r.status === 'pending' ? { ...r, status: 'dropped' } : r))
+      deps.storage.clearRejected?.()
+      state.rejected = 0
       saveQueue()
       const row = build('consent.withdrawn', { metadata: meta }, {}, false)
       if (row) enqueue(acct, row)
@@ -773,6 +812,8 @@ export function createTelemetry(deps: TelemetryDeps) {
     recent = []
     state.sent = 0
     state.lastSentAt = undefined
+    state.rejected = 0
+    deps.storage.clearRejected?.()
     saveQueue()
     saveRecent()
     saveState()
