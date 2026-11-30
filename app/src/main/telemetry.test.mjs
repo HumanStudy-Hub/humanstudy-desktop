@@ -982,6 +982,9 @@ await test('a refused newest row is not mistaken for a request-wide error', asyn
   for (let i = 0; i < 10; i++) rows.push(t.track('view.open', { target: `v${i}` }))
   bad.add(rows[9].id)
   await t.flush({ force: true })
+  assert.equal(t.status().pending, 1, 'every other row is delivered')
+  t.track('view.open', { target: 'newer' })
+  await t.flush({ force: true })
   assert.equal(t.status().pending, 0)
   assert.match(t.status().lastError, /1 event\(s\) the server refused/)
   const ids = accepted(server, (r) => bad.has(r.id))
@@ -995,7 +998,12 @@ await test('bad rows at both ends of a batch, and between good ones, never block
   await t.setConsent({ usage: true, content: false })
   const rows = []
   for (let i = 0; i < 12; i++) rows.push(t.track('view.open', { target: `v${i}` }))
-  for (const i of [1, 5, 12]) bad.add(rows[i]?.id ?? rows[rows.length - 1].id)
+  for (const i of [1, 5, 11]) bad.add(rows[i].id)
+  await t.flush({ force: true })
+  // the last row has no accepted row after it yet, so it waits; nothing else is held back
+  assert.equal(t.status().pending, 1)
+  assert.match(t.status().lastError, /2 event\(s\) the server refused/)
+  t.track('view.open', { target: 'newer' })
   await t.flush({ force: true })
   assert.equal(t.status().pending, 0)
   assert.match(t.status().lastError, /3 event\(s\) the server refused/)
@@ -1043,6 +1051,37 @@ await test('a schema error after an accepted batch sets nothing aside', async ()
   assert.doesNotMatch(t.status().lastError, /refused/)
 })
 
+await test('refusals after an accepted row, with none accepted after them, set nothing aside', async () => {
+  let n = 0
+  const server = stubServer()
+  server.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    server.calls.push({ url, method: init.method, body })
+    if (init.method !== 'POST') return new Response(null, { status: 201 })
+    if (body.length > 1) return new Response('{"code":"23514"}', { status: 400 })
+    return n++ === 0 ? new Response(null, { status: 201 }) : new Response('{"code":"23514"}', { status: 400 })
+  }
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  for (let i = 0; i < 3; i++) t.track('view.open', { target: `v${i}` })
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 3, 'the three rows after the accepted one stay pending')
+  assert.doesNotMatch(t.status().lastError ?? '', /refused/)
+})
+
+await test('twenty refused rows ahead of a valid one still drain', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id) || r.event_type === 'consent.granted')
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 21; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (const r of rows.slice(0, 19)) bad.add(r.id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.match(t.status().lastError, /20 event\(s\) the server refused/)
+})
+
 await test('withdrawal stops a running isolation before its next request', async () => {
   const bad = new Set()
   let release
@@ -1078,12 +1117,22 @@ await test('a large backlog with many refused rows is paced across flushes', asy
   const rows = []
   for (let i = 0; i < 2000; i++) rows.push(t.track('view.open', { target: `v${i}` }))
   for (let i = 0; i < 2000; i += 200) bad.add(rows[i].id)
+  bad.add(rows[1999].id)
   server.calls.length = 0
   await t.flush({ force: true })
   const singlePosts = server.calls.filter((c) => c.method === 'POST' && c.body.length === 1).length
   assert.ok(singlePosts <= core.MAX_SINGLE_POSTS, `bounded: ${singlePosts}`)
-  for (let i = 0; i < 20 && t.status().pending; i++) await t.flush({ force: true })
-  assert.equal(t.status().pending, 0)
+  // two refused full batches and a one-row tail stay within the budget too
+  const s2 = refusingServer((r) => r.target === 'v0' || r.target === 'v200')
+  const t2 = make({ server: s2 }).t
+  await t2.setConsent({ usage: true, content: false })
+  for (let i = 0; i < 2 * core.MAX_BATCH; i++) t2.track('view.open', { target: `v${i}` })
+  s2.calls.length = 0
+  await t2.flush({ force: true })
+  const one = s2.calls.filter((c) => c.method === 'POST' && c.body.length === 1).length
+  assert.ok(one <= core.MAX_SINGLE_POSTS, `bounded with a tail: ${one}`)
+  for (let i = 0; i < 20 && t.status().pending > 1; i++) await t.flush({ force: true })
+  assert.equal(t.status().pending, 1, 'only the refused newest row waits')
 })
 
 await test('refused rows of one account never affect another account on the same computer', async () => {

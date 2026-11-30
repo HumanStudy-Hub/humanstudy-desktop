@@ -708,16 +708,18 @@ export function createTelemetry(deps: TelemetryDeps) {
     // After a 400/413/422 on a batch, one bad row must never hold every later event back (it did: one
     // over-long session from October blocked a queue for weeks). The batch's rows then go one at a time.
     // A row is set aside (kept queued for its account, not sent again) only when PostgREST says its own
-    // value breaks a rule (22xxx data exception, 23514 check violation) AND another row of the same run
-    // was accepted, which shows the server and schema are fine. Refused rows wait as candidates until
-    // that acceptance. Uncoded or other refusals, or a run with no acceptance, are request-wide:
-    // nothing is set aside and the usual backoff applies.
+    // value breaks a rule (22xxx data exception, 23514 check violation) AND a later row of the same run
+    // is accepted, which shows the server and schema still take rows. Refused rows wait as candidates
+    // until such an acceptance; candidates with none after them stay pending. Uncoded or other refusals,
+    // or a run with no acceptance, are request-wide: nothing is set aside and the usual backoff applies.
     let singles = 0
     let runAccepted = false
+    let isolated = false
     let candidates: { e: QueueEntry; status: number }[] = []
     let budget = MAX_SINGLE_POSTS
-    const settle = (): void => {
-      if (runAccepted) for (const { e, status } of candidates) {
+    /** A later acceptance proves the candidates before it were refused on their own. */
+    const setAside = (): void => {
+      for (const { e, status } of candidates) {
         e.refused = status
         recent = recent.map((r) => (r.row.id === e.row.id && r.status === 'pending' ? { ...r, status: 'dropped' } : r))
       }
@@ -727,12 +729,12 @@ export function createTelemetry(deps: TelemetryDeps) {
     for (;;) {
       if (stopRequested) break
       const single = singles > 0
-      if (single && budget <= 0) { nextAttemptAt = now() + FLUSH_INTERVAL_MS; break }
       const batch = queue.filter((e) => e.acct === acct && !e.refused && !deferred.has(e.row.id) && !skipped.has(e.row.id)).slice(0, single ? 1 : MAX_BATCH)
       if (!batch.length) break
+      // once isolating, every request counts against the flush budget
+      if (isolated && budget-- <= 0) { nextAttemptAt = now() + FLUSH_INTERVAL_MS; break }
       const ids = new Set(batch.map((e) => e.row.id))
       let res: Response
-      if (single) budget--
       try {
         res = await deps.fetch(`${auth.supabaseUrl}/rest/v1/desktop_events`, {
           method: 'POST',
@@ -751,7 +753,10 @@ export function createTelemetry(deps: TelemetryDeps) {
       }
       if (single) singles--
       if (res.ok) {
-        if (single) runAccepted = true
+        if (single) {
+          runAccepted = true
+          setAside()
+        }
         removeIds(ids, 'sent')
         state.sent += ids.size
         state.lastSentAt = new Date(now()).toISOString()
@@ -764,24 +769,25 @@ export function createTelemetry(deps: TelemetryDeps) {
         for (const e of batch) if (Date.parse(e.row.occurred_at) < now() - MAX_AGE_MS) deferred.add(e.row.id)
       } else if (REFUSED.has(res.status) && !single && batch.length > 1) {
         singles = batch.length
+        isolated = true
         runAccepted = false
         candidates = []
         continue
       } else if (REFUSED.has(res.status) && single && ROW_ERROR.test(await errorCode(res))) {
         candidates.push({ e: batch[0], status: res.status })
         skipped.add(batch[0].row.id)
-        if (!runAccepted && candidates.length >= MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
+        if (!runAccepted && candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
       } else {
         fail(`server returned ${res.status}`)
         candidates = []
         break
       }
       if (single && singles === 0) {
+        // candidates with no acceptance after them stay pending (skipped for the rest of this flush)
         if (!runAccepted && candidates.length) { fail('server returned 400'); candidates = []; break }
-        settle()
+        candidates = []
       }
     }
-    settle()
     if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`)
     saveQueue()
     saveState()
