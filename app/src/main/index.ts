@@ -3,7 +3,8 @@ import { nativeMessages } from './native-history'
 import { createHash, randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
 import { applyCredentials, providers, setKey } from './credentials'
-import { applyAccount, getAccount } from './account'
+import { applyAccount, getAccount, hubFetch, hubServer } from './account'
+import { publishContribution, publishProfile } from './community-publish'
 import * as telemetry from './telemetry'
 import { setupMenu } from './menu'
 import { createSupport } from './support-core'
@@ -23,14 +24,14 @@ import { exportStudy, importStudy, includesChat, PACKAGE_SUFFIX, packageName, pr
 import { createProjectSync, sweepSyncTemps, type PendingDelete, type SyncEngine } from './project-sync'
 import { createCloud } from './project-sync-cloud'
 import { deviceLabel } from './project-sync-core'
-import { hostname } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { applySettings, ensureProjectsRoot, getSettings, setSettings } from './settings'
 import { checkForUpdates, installUpdate, startUpdates, stopUpdates, updateStatus } from './updates'
 import { createReadStream, existsSync } from 'node:fs'
 import { watchFolder, type FolderWatch } from './project-watch'
 import { fileVersion } from '../shared/file-version'
 import { manifestSourceDigests, protocolSourceDigests } from '../shared/source-target'
-import { copyFile, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -60,7 +61,7 @@ import { detachedRunJournal, simulationResearch, type DetachedRunResearch } from
 import { semanticId } from '../shared/research-contract'
 import { actionRef, type ActionRef } from '../shared/research-operations'
 import { withPrivateCopyNote } from '../shared/workspace-context'
-import type { ProjectEntry, ProjectFile, ProjectSnapshot, Settings, ShareOptions, ShareResult, SharePreview, StudyExportOptions, StudyExportResult, StudyImportResult, StudyTransferFailure, UnsavedPrompt, WorkspaceContext } from '../preload/types'
+import type { ProjectEntry, ProjectFile, ProjectSnapshot, PublishOptions, PublishProfile, PublishResult, Settings, ShareOptions, ShareResult, SharePreview, StudyExportOptions, StudyExportResult, StudyImportResult, StudyTransferFailure, UnsavedPrompt, WorkspaceContext } from '../preload/types'
 
 // macOS with /usr/bin/sandbox-exec: simulations go through a per-run relay. Elsewhere they use the
 // pre-relay path and the run confirmation says that the study's code can read the key.
@@ -960,6 +961,41 @@ app.whenReady().then(() => {
     } catch (err) {
       if (err instanceof ShareError) return { ok: false, code: err.code, detail: err.message }
       return { ok: false, code: 'failed', detail: err instanceof Error ? err.message.slice(0, 300) : undefined }
+    }
+  })
+  // Publish to community (community-publish.ts): exactly the ZIP Save would write (same exporter, same layer, same
+  // re-checked results), built in a private temp folder that is removed afterwards, then uploaded to the Hub for
+  // review as the signed-in account. Usage events carry codes and counts only, never names or paths.
+  ipcMain.handle('projects:publishProfile', (): Promise<PublishProfile> => publishProfile({ fetch: hubFetch, auth: () => getAccount().restAuth() }))
+  ipcMain.handle('projects:publishStudy', async (_e, dir: string, options: PublishOptions): Promise<PublishResult> => {
+    const d = transferProject(dir)
+    if (!d) return { ok: false, code: 'not-project' }
+    const layer = options?.layer === 'experiment' ? 'experiment' : 'overview'
+    const meta = { layer, results: Array.isArray(options?.results) ? options.results.length : 0 }
+    telemetry.track('project.publish_started', { metadata: meta }, d)
+    const failed = (r: Extract<PublishResult, { ok: false }>): PublishResult => {
+      telemetry.track('project.publish_failed', { metadata: { ...meta, code: r.code } }, d)
+      return r
+    }
+    if (!options?.publicReviewed) return failed({ ok: false, code: 'not-reviewed' })
+    if (!(await getAccount().restAuth().catch(() => null))) return failed({ ok: false, code: 'not-signed-in' })
+    const work = await mkdtemp(join(tmpdir(), 'hs-publish-'))
+    try {
+      const runtime = await shareRuntime(d)
+      const results = meta.results ? selectedResults(options.results, await sharePlan(runtime, d)) : []
+      const target = join(work, 'contribution.zip')
+      const out = await shareExport(runtime, d, layer, results, target)
+      const zip = await readFile(target)
+      const r = await publishContribution({ server: hubServer(), fetch: hubFetch, auth: () => getAccount().restAuth() },
+        { zip, contributor: options.contributor, publicReviewed: true })
+      if (!r.ok) return failed(r)
+      telemetry.track('project.published', { metadata: { ...meta, results: results.length, files: out.files.length, bytes: out.bytes } }, d)
+      return r
+    } catch (err) {
+      if (err instanceof ShareError) return failed({ ok: false, code: err.code, detail: err.message })
+      return failed({ ok: false, code: 'failed' })
+    } finally {
+      await rm(work, { recursive: true, force: true }).catch(() => undefined)
     }
   })
   ipcMain.handle('projects:pickStudy', async () => {

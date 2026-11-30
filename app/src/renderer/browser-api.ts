@@ -718,6 +718,8 @@ def intentional(harm: float, help_: float) -> float:
         ],
       }),
       shareStudy: async () => ({ ok: true as const, savedPath: 'Study-overview.zip', bytes: 12_000, files: 2 }),
+      publishProfile: async () => ({ signedIn: false, name: '', affiliation: '' }),
+      publishStudy: async () => ({ ok: false as const, code: 'not-signed-in' as const }),
       pickStudy: async () => null,
       importStudy: async () => ({ ok: false as const, code: 'not-package' as const }),
     },

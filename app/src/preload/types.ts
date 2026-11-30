@@ -279,6 +279,21 @@ export interface ShareResultItem { id: string; kind: 'trial' | 'material'; files
 export interface SharePreview { overview: ShareLayerState; experiment: ShareLayerState; results: ShareResultItem[] }
 export interface ShareOptions { layer: ShareLayer; results: string[] }
 export type ShareResult = { ok: true; savedPath: string; bytes: number; files: number } | { ok: false; code: 'not-project' | 'runtime' | 'failed'; detail?: string }
+/** "Publish to community" (main/community-publish.ts): the same ZIP as Save, uploaded to the Hub for review. */
+export interface PublishOptions extends ShareOptions {
+  /** "I reviewed these public files" (the Hub's `publicReviewed`). */
+  publicReviewed: boolean
+  contributor: { name: string; affiliation?: string }
+}
+export type PublishFailureCode =
+  | 'not-project' | 'runtime' | 'failed' | 'not-signed-in' | 'not-reviewed' | 'no-name' | 'no-paper' | 'too-large'
+  | 'refused-files' | 'experiment-held' | 'experiment-library' | 'upload' | 'hub' | 'offline'
+export type PublishResult =
+  | { ok: true; prUrl: string; id: string }
+  /** `message`: the Hub's own sentence, shown verbatim; `detail`: the exporter's plain reason; `files`: refused paths. */
+  | { ok: false; code: PublishFailureCode; message?: string; detail?: string; files?: string[] }
+/** Prefill for the publish confirmation, from the Hub account. */
+export interface PublishProfile { signedIn: boolean; name: string; affiliation: string }
 
 /** Project sync (main/project-sync.ts): the status shown next to a project when signed in. */
 export type ProjectSyncStatus = 'synced' | 'syncing' | 'not-synced' | 'conflict-copy' | 'behind' | 'deleted' | 'too-large' | 'other-account'
@@ -473,6 +488,10 @@ export interface HumanStudyApi {
     sharePreview(dir: string): Promise<SharePreview>
     /** Asks where to save (online: the browser downloads it) and writes the share ZIP; null when cancelled. */
     shareStudy(dir: string, options: ShareOptions): Promise<ShareResult | null>
+    /** Whether the account is signed in, and its saved contributor name and affiliation. */
+    publishProfile(): Promise<PublishProfile>
+    /** Builds the same ZIP as shareStudy and submits it to the community library for review. */
+    publishStudy(dir: string, options: PublishOptions): Promise<PublishResult>
     /** Picks a downloaded study file (online: uploads it); null when cancelled. */
     pickStudy(): Promise<string | null>
     /** Opens a downloaded study as a new project; never changes an existing one. */
