@@ -11,7 +11,7 @@
 // but no answer came back, /api/community/mine is checked before a retry is offered, so a lost response does not
 // open a second public pull request. No electron imports (tests run it from plain Node with a stubbed fetch); tokens
 // are never logged or returned.
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { strFromU8, unzipSync } from 'fflate'
@@ -36,6 +36,8 @@ export interface PublishInput {
   sha256: string
   contributor: { name: string; affiliation?: string }
   publicReviewed: unknown
+  /** newSlug() of this confirmation; without it a lost answer is never reported as a success. */
+  slug?: string
 }
 
 type Paper = { title: string; firstAuthor: string; year: number; authors?: string[]; doi?: string }
@@ -51,7 +53,11 @@ export interface Contribution {
 const BLOB_API = 'https://vercel.com/api/blob'
 /** The Blob API version the Hub's own @vercel/blob (2.7.0) client sends. */
 const BLOB_API_VERSION = '12'
-const SLUG = 'research-contribution' // the website's /contribute sends the same; the Hub names the folder itself
+/** The Hub stores `slug` with the submission and lists it in /api/community/mine (the folder name is the Hub's own
+ *  id). The website sends 'research-contribution'; the app adds a random suffix per confirmation so a lost answer can
+ *  be matched to exactly this submission. */
+export const newSlug = (): string => `research-contribution-${randomBytes(8).toString('hex')}`
+const SLUG_RE = /^research-contribution-[a-f0-9]{16}$/
 /** How far before our request a Hub row's createdAt may be and still be ours (clock skew). */
 const LOOKUP_SKEW_MS = 2 * 60_000
 
@@ -66,13 +72,13 @@ const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typ
 //   lib/community.ts          validateContributionZip, readContributionZip, matchesContributionManifest (~139-205)
 //   lib/community-paired.ts   checkPairedContribution   (~40-150)
 //   lib/community-archive.ts  contributionPathProblem   (in ../shared/community-publish.ts)
-// The Hub checks again; these copies refuse before anything leaves the computer. Unlike the Hub, notebooks (.ipynb)
-// are scanned too. Change them together with the Hub.
+// The Hub checks again; these copies refuse before anything leaves the computer. Files whose text cannot be fully
+// scanned (notebooks, Office documents) are never uploaded (communityUnscannable). Change them together with the Hub.
 const MAX_FILE_BYTES = 25 * 1024 * 1024
 const MAX_EXPANDED_BYTES = 128 * 1024 * 1024
 const MAX_FILES = 2000
-const TEXT_FILE = /\.(?:json|jsonl|md|txt|html?|csv|tsv|py|[cm]?js|tsx?|ya?ml|toml|xml|svg|qsf|ipynb)$/i
-const JSON_FILE = /\.(?:json|qsf|ipynb)$/i
+const TEXT_FILE = /\.(?:json|jsonl|md|txt|html?|csv|tsv|py|[cm]?js|tsx?|ya?ml|toml|xml|svg|qsf)$/i
+const JSON_FILE = /\.(?:json|qsf)$/i
 
 export function publicTextProblem(value: unknown): string | null {
   if (typeof value === 'string') {
@@ -273,9 +279,10 @@ export async function publishProfile(deps: Pick<PublishDeps, 'fetch' | 'auth'>):
   }
 }
 
-/** The account's submission created since `since` (epoch ms), from GET /api/community/mine (newest first).
- *  null: none found; 'unknown': the list could not be read. */
-export async function findSubmission(deps: PublishDeps, since: number): Promise<{ prUrl: string; id: string } | null | 'unknown'> {
+/** This confirmation's submission in GET /api/community/mine: the same unique slug, created after the request was
+ *  sent (less clock skew). Anything less certain is not a match. null: not found; 'unknown': the list was unreadable. */
+export async function findSubmission(deps: PublishDeps, since: number, slug: string | undefined): Promise<{ prUrl: string; id: string } | null | 'unknown'> {
+  if (!slug || !SLUG_RE.test(slug)) return null
   try {
     const a = await deps.auth()
     if (!a?.accessToken) return 'unknown'
@@ -286,7 +293,7 @@ export async function findSubmission(deps: PublishDeps, since: number): Promise<
     const body = (await res.json()) as { contributions?: unknown }
     if (!Array.isArray(body?.contributions)) return 'unknown'
     for (const c of body.contributions) {
-      if (!isRecord(c) || typeof c.prUrl !== 'string' || !/^https:\/\/github\.com\//.test(c.prUrl)) continue
+      if (!isRecord(c) || c.slug !== slug || typeof c.prUrl !== 'string' || !/^https:\/\/github\.com\//.test(c.prUrl)) continue
       const at = Date.parse(String(c.createdAt))
       if (Number.isFinite(at) && at >= since - LOOKUP_SKEW_MS) return { prUrl: c.prUrl, id: typeof c.id === 'string' ? c.id : '' }
     }
@@ -354,7 +361,7 @@ export async function publishContribution(deps: PublishDeps, input: PublishInput
   const { meta } = read
   const sentAt = deps.now ? deps.now() : Date.now()
   const lost = async (): Promise<PublishResult> => {
-    const found = await findSubmission(deps, sentAt)
+    const found = await findSubmission(deps, sentAt, input.slug)
     return found && found !== 'unknown' ? { ok: true, prUrl: found.prUrl, id: found.id, recovered: true } : fail('maybe-submitted')
   }
   let res: Response
@@ -367,7 +374,7 @@ export async function publishContribution(deps: PublishDeps, input: PublishInput
         publicReviewed: true,
         contributor: { name, ...(affiliation ? { affiliation } : {}) },
         paperMeta: meta.paper,
-        slug: SLUG,
+        slug: input.slug && SLUG_RE.test(input.slug) ? input.slug : 'research-contribution',
         includesPdf: meta.includesPdf,
         ...(meta.baseRevision ? { baseRevision: meta.baseRevision } : {}),
         ...(meta.paperId ? { paperId: meta.paperId } : {}),
@@ -398,7 +405,7 @@ export interface SessionDeps extends PublishDeps {
   /** Usage events: codes and counts only. */
   track?(type: string, metadata: Record<string, unknown>, dir: string): void
 }
-interface Prepared { dir: string; options: ShareOptions; path: string; sha256: string; contentDigest: string; sentAt?: number }
+interface Prepared { dir: string; options: ShareOptions; path: string; sha256: string; contentDigest: string; slug: string; sentAt?: number }
 
 /** Leftover prepared ZIPs from an earlier run (a crash or a closed window). */
 export const cleanupPublishRoot = (root: string): Promise<void> => rm(root, { recursive: true, force: true }).catch(() => undefined)
@@ -433,7 +440,7 @@ export function publishSessions(deps: SessionDeps) {
       const built = await buildChecked(dir, options)
       if ('ok' in built) return built
       const token = randomUUID()
-      prepared.set(token, { dir, options, path: built.path, sha256: sha256(built.zip), contentDigest: built.read.contentDigest })
+      prepared.set(token, { dir, options, path: built.path, sha256: sha256(built.zip), contentDigest: built.read.contentDigest, slug: newSlug() })
       return { ok: true, token, files: built.read.files.sort(), keptLocal: built.keptLocal, bytes: built.zip.byteLength }
     },
     /** Uploads exactly the confirmed bytes. The project is exported again first: if the public content differs, the
@@ -457,9 +464,9 @@ export function publishSessions(deps: SessionDeps) {
       }
       const zip = new Uint8Array(await readFile(p.path))
       const sentAt = deps.now ? deps.now() : Date.now()
-      const r = await publishContribution(deps, { zip, sha256: p.sha256, contributor: options.contributor, publicReviewed: options.publicReviewed })
+      const r = await publishContribution(deps, { zip, sha256: p.sha256, contributor: options.contributor, publicReviewed: options.publicReviewed, slug: p.slug })
       if (r.ok) await drop(token)
-      else if (r.code === 'maybe-submitted') p.sentAt = sentAt
+      else if (r.code === 'maybe-submitted') p.sentAt ??= sentAt // the first send: an earlier submission still matches
       else if (r.code === 'changed') await drop(token)
       return done(r)
     },
@@ -467,7 +474,7 @@ export function publishSessions(deps: SessionDeps) {
     async lookup(token: string): Promise<PublishResult> {
       const p = prepared.get(token)
       if (!p || p.sentAt === undefined) return fail('unknown-token')
-      const found = await findSubmission(deps, p.sentAt)
+      const found = await findSubmission(deps, p.sentAt, p.slug)
       if (!found || found === 'unknown') return fail('maybe-submitted')
       deps.track?.('project.published', { layer: p.options.layer, results: p.options.results.length, recovered: true }, p.dir)
       await drop(token)

@@ -91,9 +91,11 @@ test('success: the prepared ZIP is uploaded through the client-token handshake a
   assert.equal(put.headers['x-vercel-blob-store-id'], 'store123')
   assert.equal(put.headers['x-vercel-blob-access'], 'private')
   assert.ok(!JSON.stringify(put.headers).includes('access-token-x'), 'the account token never goes to Blob storage')
-  assert.deepEqual(publish.body, {
+  const { slug, ...rest } = publish.body
+  assert.match(slug, /^research-contribution-[a-f0-9]{16}$/, 'a slug unique to this confirmation')
+  assert.deepEqual(rest, {
     blobPathname: `community/${USER}/contribution-AbC.zip`, publicReviewed: true, contributor: { name: 'Ada Example', affiliation: 'Lab' },
-    paperMeta: { title: 'Lamp study', firstAuthor: 'A. Example', year: 2026, authors: ['A. Example'] }, slug: 'research-contribution', includesPdf: false,
+    paperMeta: { title: 'Lamp study', firstAuthor: 'A. Example', year: 2026, authors: ['A. Example'] }, includesPdf: false,
   })
   assert.deepEqual(tracked.map(([t]) => t), ['project.publish_started', 'project.published'])
   assert.ok(!JSON.stringify(tracked).includes('Ada'), 'usage events carry no names')
@@ -142,29 +144,43 @@ test('confirmation binds to the exact bytes: a changed project or ZIP asks again
   assert.equal((await lib.publishContribution(hub().deps, { ...input(zip), sha256: sha(overview('other')) })).code, 'changed')
 })
 
-test('a lost publish answer is looked up among the account\'s submissions before any retry', async () => {
-  const recent = { contributions: [{ id: 'c7', prUrl: PR, createdAt: '2026-11-29T10:00:30Z' }] }
-  const found = sessions({ publish: () => { throw new TypeError('socket hang up') }, mine: Response.json(recent) })
-  const p = await found.s.prepare('/study', { layer: 'overview', results: [] })
-  assert.deepEqual(await found.s.submit(p.token, confirm), { ok: true, prUrl: PR, id: 'c7', recovered: true })
+test('a lost publish answer counts as a success only for this confirmation\'s own submission', async () => {
+  // /api/community/mine rows: `slugOf()` reads the slug this confirmation sent.
+  const row = (slug, createdAt = '2026-11-29T10:00:30Z', id = 'c7') => ({ id, slug, prUrl: PR, createdAt })
+  let rows = () => []
+  const h = sessions({ publish: () => { throw new TypeError('socket hang up') }, mine: () => Response.json({ contributions: rows() }) })
+  const slugOf = () => h.calls.find((c) => c.url.endsWith('/publish')).body.slug
+  rows = () => [row(slugOf())]
+  const p = await h.s.prepare('/study', { layer: 'overview', results: [] })
+  assert.deepEqual(await h.s.submit(p.token, confirm), { ok: true, prUrl: PR, id: 'c7', recovered: true })
 
-  let mine = { contributions: [{ id: 'old', prUrl: PR, createdAt: '2026-11-01T10:00:00Z' }] }
-  const lost = sessions({ publish: new Response('gateway timeout', { status: 504 }), mine: () => Response.json(mine) })
+  // Another publish a moment earlier (a different slug), or the same slug before this request: never a success.
+  let mine = []
+  const lost = sessions({ publish: new Response('gateway timeout', { status: 504 }), mine: () => Response.json({ contributions: mine }) })
   const q = await lost.s.prepare('/study', { layer: 'overview', results: [] })
+  mine = [row('research-contribution-0123456789abcdef', '2026-11-29T10:00:20Z', 'other')]
   assert.equal((await lost.s.submit(q.token, confirm)).code, 'maybe-submitted')
+  const sent = lost.calls.find((c) => c.url.endsWith('/publish')).body.slug
+  mine = [row(sent, '2026-11-29T09:00:00Z', 'stale')]
+  assert.equal((await lost.s.lookup(q.token)).code, 'maybe-submitted')
   const before = lost.calls.length
-  assert.equal((await lost.s.submit(q.token, confirm)).code, 'maybe-submitted', 'no blind retry')
+  assert.equal((await lost.s.submit(q.token, confirm)).code, 'maybe-submitted', 'no blind retry; the confirmation stays')
   assert.equal(lost.calls.length, before)
-  mine = recent
+  mine = [row(sent)]
   assert.deepEqual(await lost.s.lookup(q.token), { ok: true, prUrl: PR, id: 'c7', recovered: true })
+  // Without a confirmation slug (a direct call), a lost answer is never reported as a success.
+  const direct = hub({ publish: () => { throw new TypeError('reset') }, mine: Response.json({ contributions: [row('research-contribution')] }) })
+  assert.equal((await lib.publishContribution(direct.deps, input())).code, 'maybe-submitted')
 })
 
 test('preflight mirrors the Hub before any request', async () => {
   const code = (zip) => { const r = lib.readContribution(zip); return 'ok' in r ? r.code : 'pass' }
-  const nb = JSON.stringify({ cells: [{ cell_type: 'code', source: ['import os\n', 'key = "sk-or-v1-abcdefghijklmnopqrstuvwxyz"'], outputs: [] }] })
-  assert.equal(code(contribution({ 'program.json': '{}', 'artifacts/analysis.ipynb': nb })), 'private-content')
-  const pathOut = JSON.stringify({ cells: [{ cell_type: 'code', source: [], outputs: [{ text: ['saved to /Users/ada/study/out.csv'] }] }] })
-  assert.equal(code(contribution({ 'program.json': '{}', 'artifacts/analysis.ipynb': pathOut })), 'private-content')
+  // Notebooks and Office documents are never uploaded (their text cannot be fully scanned), split token or not.
+  const nb = JSON.stringify({ cells: [{ cell_type: 'code', source: [], outputs: [{ text: ['sk-or-v1-abcd', 'efghijklmnopqrstuvwxyz'] }] }] })
+  assert.equal(code(contribution({ 'program.json': '{}', 'artifacts/analysis.ipynb': nb })), 'refused-files')
+  assert.equal(code(contribution({ 'program.json': '{}', 'artifacts/notes.docx': 'PK\u0003\u0004 ghp_abcdefghijklmnopqrstuvwx' })), 'refused-files')
+  assert.equal(code(contribution({ 'program.json': '{}', 'artifacts/notes.md': 'token ghp_abcdefghijklmnopqrstuvwx' })), 'private-content')
+  assert.equal(code(contribution({ 'program.json': '{}', 'artifacts/out.json': JSON.stringify({ log: 'saved to /Users/ada/study/out.csv' }) })), 'private-content')
   assert.equal(code(contribution({ 'program.json': '{}', 'artifacts/Report.md': 'a', 'artifacts/report.md': 'b' })), 'invalid')
   const dup = zipSync({ 'CONTRIBUTION.json': strToU8(JSON.stringify({ paper: PAPER, files: [{ path: 'program.json', bytes: 2, sha256: sha('{}') }, { path: 'program.json', bytes: 2, sha256: sha('{}') }] })), 'program.json': strToU8('{}'), 'artifacts/a.md': strToU8('{}') })
   assert.equal(code(dup), 'invalid')
@@ -227,13 +243,22 @@ test('the real exporter: community mode keeps AI-trial pages local and its ZIP p
   assert.ok(JSON.parse(save.r.stdout.trim().split('\n').at(-1)).publicFiles.includes('artifacts/simulations/run-1/results.html'))
 })
 
-test('the real exporter refuses a notebook with a credential in a cell', { skip: !python && 'no python' }, () => {
-  const nb = JSON.stringify({ cells: [{ cell_type: 'code', source: ['token = "ghp_abcdefghijklmnopqrstuvwx"'], outputs: [] }], nbformat: 4 })
-  const { r, zipPath } = exportZip(project({ 'artifacts/analysis.ipynb': nb }), ['--results', 'artifacts/analysis.ipynb'])
-  assert.notEqual(r.status, 0)
-  assert.match(r.stderr, /credential-like value/)
-  assert.equal(existsSync(zipPath), false)
-  assert.equal(readdirSync(dirname(zipPath)).length, 0)
+test('the real exporter: publish mode keeps notebooks and Office files local; Save is unchanged', { skip: !python && 'no python' }, () => {
+  const nb = JSON.stringify({ cells: [{ cell_type: 'code', source: ['x = 1'], outputs: [{ text: ['ghp_abcdefghij', 'klmnopqrstuvwx'] }] }], nbformat: 4 })
+  const files = { 'artifacts/analysis.ipynb': nb, 'artifacts/notes.docx': 'not really a docx', 'artifacts/figure.png': 'png' }
+  const ids = ['--results', 'artifacts/analysis.ipynb', '--results', 'artifacts/notes.docx', '--results', 'artifacts/figure.png']
+  const pub = exportZip(project(files), [...ids, '--community'])
+  assert.equal(pub.r.status, 0, pub.r.stderr)
+  const outp = JSON.parse(pub.r.stdout.trim().split('\n').at(-1))
+  assert.deepEqual(outp.keptLocal, ['artifacts/analysis.ipynb', 'artifacts/notes.docx'])
+  assert.deepEqual(outp.publicFiles, ['CONTRIBUTION.json', 'artifacts/figure.png', 'program.json'])
+  assert.ok(!('ok' in lib.readContribution(new Uint8Array(readFileSync(pub.zipPath)))))
+  // Save: as before this change, the notebook goes in, and there is no keptLocal
+  const save = exportZip(project(files), ['--results', 'artifacts/analysis.ipynb'])
+  assert.equal(save.r.status, 0, save.r.stderr)
+  const outs = JSON.parse(save.r.stdout.trim().split('\n').at(-1))
+  assert.deepEqual(outs.publicFiles, ['CONTRIBUTION.json', 'artifacts/analysis.ipynb', 'program.json'])
+  assert.equal('keptLocal' in outs, false)
 })
 
 test('the real exporter: a checked experiment with only open sources passes the full paired preflight', { skip: !python && 'no python' }, () => {

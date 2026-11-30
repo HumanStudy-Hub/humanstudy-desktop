@@ -37,8 +37,14 @@ export function communityRefusesPath(name: string, paired: boolean): boolean {
   return /\.pdf$/.test(filename)
 }
 
-/** The files of a share file list that the community library would refuse. */
+/** Files whose text can be fully scanned for credentials (the exporter's TEXT_SUFFIXES without .jsonl), and images.
+ *  Publish mode leaves anything else out (notebooks, Office and other binary documents): it stays on this computer
+ *  (pack/skills/export/community.py COMMUNITY_SCANNABLE). Licensed originals under sources/open/ are exempt. */
+const SCANNABLE = /\.(?:json|md|txt|html?|csv|tsv|py|[cm]?js|tsx?|ya?ml|toml|xml|svg|qsf|png|jpe?g|gif|webp|bmp)$/i
+export const communityUnscannable = (name: string): boolean => !name.startsWith('sources/open/') && !SCANNABLE.test(name)
+
+/** The files of a share file list that the community library would refuse, or that publish mode never uploads. */
 export function communityRefusedFiles(files: string[]): string[] {
   const paired = files.includes(COMMUNITY_PROTOCOL)
-  return files.filter((f) => communityRefusesPath(f, paired))
+  return files.filter((f) => communityRefusesPath(f, paired) || communityUnscannable(f))
 }

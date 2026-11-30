@@ -26,7 +26,7 @@ MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_EXPANDED_BYTES = 128 * 1024 * 1024
 MAX_ZIP_BYTES = 40 * 1024 * 1024
 MAX_ENTRIES = 2000
-TEXT_SUFFIXES = {".json", ".jsonl", ".md", ".txt", ".htm", ".html", ".csv", ".tsv", ".py", ".js", ".cjs", ".mjs", ".ipynb",
+TEXT_SUFFIXES = {".json", ".jsonl", ".md", ".txt", ".htm", ".html", ".csv", ".tsv", ".py", ".js", ".cjs", ".mjs",
                  ".ts", ".tsx", ".yaml", ".yml", ".toml", ".xml", ".svg", ".qsf"}
 # The three share layers (owner decision 2026-11-16). Layer 1 "overview" is program.json, always shareable, with
 # restricted wording withheld as "Get from source". Layer 2 "experiment" adds the protocol and its allowed materials,
@@ -85,10 +85,11 @@ def public_text_problem(value):
     return next((problem for item in values if (problem := public_text_problem(item))), None)
 
 
-# What the HumanStudy Hub refuses in a contribution, for a layer-3 result file (all under artifacts/). Copied from
-# humanstudy-hub-web lib/community-archive.ts contributionPathProblem; app/src/shared/community-publish.ts holds the
-# app's copy. `--community` leaves such files out of a ticked result (they stay on this computer) instead of failing.
-COMMUNITY_KEPT_LOCAL = "kept on this computer: the community library takes only reports from AI trials"
+# Publish mode only (`--community`; Save never uses it): a layer-3 result file (all under artifacts/) that is left out
+# of the ZIP and stays on this computer. Either the HumanStudy Hub refuses it (copied from humanstudy-hub-web
+# lib/community-archive.ts contributionPathProblem; the app's copy is app/src/shared/community-publish.ts), or its text
+# cannot be fully scanned for credentials (notebooks, Office and other binary documents). Images are kept.
+COMMUNITY_SCANNABLE = (TEXT_SUFFIXES - {".jsonl"}) | IMAGE_SUFFIXES
 
 
 def community_refuses(rel):
@@ -102,6 +103,8 @@ def community_refuses(rel):
     if re.search(r"(?:\.annotations\.json|\.jsonl|\.ndjson|\.log|\.(?:zip|tar|gz|tgz|bz2|xz|7z|rar)|\.pdf)$", name):
         return True
     if re.match(r"^(?:records|responses|raw[-_](?:data|responses|records)|(?:participant|human)[-_](?:data|responses|records))\.", name):
+        return True
+    if Path(name).suffix not in COMMUNITY_SCANNABLE:
         return True
     return len(lower) < 2 or lower[0] != "artifacts"
 
@@ -1100,7 +1103,7 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
         if Path(name).suffix.lower() not in text_suffixes:
             continue
         content = data.decode("utf-8", errors="replace")
-        if Path(name).suffix.lower() in {".json", ".qsf", ".ipynb"}:
+        if Path(name).suffix.lower() in {".json", ".qsf"}:
             try:
                 content = json.loads(content)
             except ValueError:
@@ -1123,7 +1126,8 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
     if layered:
         result["layer"] = layer
         result["results"] = shared_results
-        result["keptLocal"] = sorted(kept_local)
+        if community:
+            result["keptLocal"] = sorted(kept_local)
         result["getFromSource"] = meta.get("getFromSource", [])
     if program_only or (paired and layered):
         result["withheldEvidenceQuotes"] = {
