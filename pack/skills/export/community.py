@@ -85,6 +85,30 @@ def public_text_problem(value):
     return next((problem for item in values if (problem := public_text_problem(item))), None)
 
 
+# Publish mode only (`--community`; Save never uses it): a layer-3 result file (all under artifacts/) that is left out
+# of the ZIP and stays on this computer. Either the HumanStudy Hub refuses it (copied from humanstudy-hub-web
+# lib/community-archive.ts contributionPathProblem; the app's copy is app/src/shared/community-publish.ts), or its text
+# cannot be fully scanned for credentials (notebooks, Office and other binary documents). Images are kept.
+COMMUNITY_SCANNABLE = (TEXT_SUFFIXES - {".jsonl"}) | IMAGE_SUFFIXES
+
+
+def community_refuses(rel):
+    lower = unicodedata.normalize("NFKC", rel).lower().split("/")
+    name = lower[-1]
+    report = lower[:2] == ["artifacts", "simulations"] and name in {"report.md", "summary.md"}
+    if "simulations" in lower and not report:
+        return True
+    if any(p in PRIVATE or p.startswith(".env.") for p in lower):
+        return True
+    if re.search(r"(?:\.annotations\.json|\.jsonl|\.ndjson|\.log|\.(?:zip|tar|gz|tgz|bz2|xz|7z|rar)|\.pdf)$", name):
+        return True
+    if re.match(r"^(?:records|responses|raw[-_](?:data|responses|records)|(?:participant|human)[-_](?:data|responses|records))\.", name):
+        return True
+    if Path(name).suffix not in COMMUNITY_SCANNABLE:
+        return True
+    return len(lower) < 2 or lower[0] != "artifacts"
+
+
 def private_payload(rel):
     parts = [part.rstrip(" .") for part in unicodedata.normalize("NFKC", rel).lower().split("/")]
     name = Path(parts[-1])
@@ -812,7 +836,7 @@ def paired_projection(protocol, study, program, payload, licensed, layered=None)
 
 
 def export(root, output, include_paper=False, *, program_only=False, layer=None, results=(), checks_passed=None,
-           held_texts=None, dry_run=False, library_attested=None):
+           held_texts=None, dry_run=False, library_attested=None, community=False):
     """Write the public ZIP. `layer` selects a share layer (see LAYERS); without it the legacy contribution routes
     apply (paired when protocol.json exists, else the legacy bundle). `results` adds ticked layer-3 items."""
     if program_only:
@@ -1046,17 +1070,25 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
         source_manifest = {"schemaVersion": 1, "files": public_sources}
         payload["sources/SOURCE.json"] = (json.dumps(source_manifest, ensure_ascii=False, indent=2).encode("utf-8") + b"\n", None)
     shared_results = []
+    kept_local = []
     if layered:
         items = results_items(root)
         for item_id in dict.fromkeys(results):
             if item_id not in items:
                 raise ValueError("A selected result is no longer in the project. Review the list and share again.")
+            included = False
             for rel in items[item_id]["files"]:
+                if community and community_refuses(rel):
+                    kept_local.append(rel)
+                    continue
                 data = (root / rel).read_bytes()
                 if rel in payload:
                     raise ValueError(f"More than one file maps to {rel}")
                 payload[rel] = (data, None)
-            shared_results.append(item_id)
+                included = True
+            # A result whose files all stay on this computer is not named in the public manifest.
+            if included:
+                shared_results.append(item_id)
         meta["layers"] = {"overview": True, "experiment": paired, "results": shared_results}
         # Restricted wording is checked by content in every shared file; licensed hosted originals are exempt.
         exempt = {entry["path"] for entry in public_sources}
@@ -1098,6 +1130,8 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
     if layered:
         result["layer"] = layer
         result["results"] = shared_results
+        if community:
+            result["keptLocal"] = sorted(kept_local)
         result["getFromSource"] = meta.get("getFromSource", [])
     if program_only or (paired and layered):
         result["withheldEvidenceQuotes"] = {
@@ -1137,6 +1171,7 @@ if __name__ == "__main__":
     parser.add_argument("--held-texts", help="JSON file {held id: restored text} used only to check files for held wording")
     parser.add_argument("--library-validated", help="SHA-256 of protocol.json the app confirmed as the Validated library version")
     parser.add_argument("--plan", action="store_true", help="Print what each layer would contain; write nothing")
+    parser.add_argument("--community", action="store_true", help="For the community library: leave result files it refuses on this computer")
     args = parser.parse_args()
     held = read_json(Path(args.held_texts)) if args.held_texts else None
     held = held if isinstance(held, dict) else None
@@ -1148,7 +1183,7 @@ if __name__ == "__main__":
     try:
         print(json.dumps(export(Path.cwd(), args.output, args.include_paper, program_only=args.program_only, layer=args.layer,
                                 results=args.results, checks_passed=args.checks_passed, held_texts=held,
-                                library_attested=args.library_validated)))
+                                library_attested=args.library_validated, community=args.community)))
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)

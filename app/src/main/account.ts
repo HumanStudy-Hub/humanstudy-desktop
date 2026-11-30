@@ -38,6 +38,10 @@ function withBypass(input: Parameters<typeof fetch>[0], init?: RequestInit): Req
   return { ...init, headers }
 }
 
+/** The Hub origin this build talks to (the account's server), and fetch with the dogfood bypass for it. */
+export const hubServer = (): string => process.env.HUMANSTUDY_SERVER?.trim() || DEFAULT_SERVER
+export const hubFetch: typeof fetch = (input, init) => fetch(input, withBypass(input, init))
+
 const file = (): string => join(app.getPath('userData'), 'account.json')
 
 let account: Account | null = null
@@ -45,9 +49,9 @@ let account: Account | null = null
 export function getAccount(): Account {
   if (account) return account
   account = createAccount({
-    server: process.env.HUMANSTUDY_SERVER?.trim() || DEFAULT_SERVER,
+    server: hubServer(),
     authOrigin: import.meta.env.MAIN_VITE_HUMANSTUDY_AUTH_ORIGIN?.trim() || undefined,
-    fetch: (input, init) => fetch(input, withBypass(input, init)),
+    fetch: hubFetch,
     readStore: (): AccountStore => {
       try {
         return JSON.parse(readFileSync(file(), 'utf8')) as AccountStore

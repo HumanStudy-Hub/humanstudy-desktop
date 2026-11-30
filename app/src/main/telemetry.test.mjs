@@ -28,7 +28,7 @@ const agentMod = await import(pathToFileURL(join(out, 'research-agent.js')).href
 rmSync(out, { recursive: true, force: true })
 const { createReplay, DISK_CAP } = replayMod
 const { programDiff } = core
-const { createTelemetry, sanitizeEvent, CONSENT_VERSION, FLUSH_AT, QUEUE_CAP, MAX_BATCH, FLUSH_INTERVAL_MS } = core
+const { createTelemetry, sanitizeEvent, CONSENT_VERSION, FLUSH_AT, QUEUE_CAP, MAX_BATCH, FLUSH_INTERVAL_MS, MAX_DURATION_MS } = core
 
 const SB = 'https://sb.test'
 const EMAIL = 'Researcher@Example.org'
@@ -876,6 +876,357 @@ await test('full-width digits are enumerators too, and stripping is linear on ho
     assert.ok(ms < 100, `took ${ms.toFixed(0)} ms`)
   }
   assert.equal(stripEnumerators('### Q1'), '')
+})
+
+
+// ---- a refused row never blocks the queue ----------------------------------------------
+await test('a duration over 24 h is capped to the server limit and its real length kept in metadata', async () => {
+  const { t } = make()
+  await t.setConsent({ usage: true, content: false })
+  const row = t.track('app.session_end', { durationMs: 35 * 3_600_000 })
+  assert.equal(row.duration_ms, MAX_DURATION_MS)
+  assert.equal(row.metadata.duration_ms_uncapped, 35 * 3_600_000)
+  assert.equal(t.track('app.session_end', { durationMs: 1000 }).metadata.duration_ms_uncapped, undefined)
+})
+
+await test('an over-long duration queued by an older version is capped on load', async () => {
+  const first = make()
+  await first.t.setConsent({ usage: true, content: false })
+  first.t.track('app.session_end', { durationMs: 1000 })
+  const lines = first.storage.s.queue.trim().split('\n').map((l) => JSON.parse(l))
+  lines.find((l) => l.row.event_type === 'app.session_end').row.duration_ms = 126_359_118 // as written by 0.6.3, which clamped only at 2^31-1
+  first.storage.s.queue = lines.map((l) => JSON.stringify(l)).join('\n') + '\n'
+  const server = stubServer()
+  const again = make({ storage: first.storage, server })
+  await again.t.flush({ force: true })
+  const sent = posted(server).find((r) => r.event_type === 'app.session_end')
+  assert.equal(sent.duration_ms, MAX_DURATION_MS)
+  assert.equal(sent.metadata.duration_ms_uncapped, 126_359_118)
+})
+
+function refusingServer(isBad, status = 400, errorBody = '{"code":"23514"}') {
+  const server = stubServer()
+  server.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    server.calls.push({ url, method: init.method, body })
+    if (init.method === 'POST' && body.some(isBad)) return new Response(errorBody, { status })
+    return new Response(null, { status: 201 })
+  }
+  return server
+}
+const accepted = (server, isBad) => server.calls.filter((c) => c.method === 'POST' && !c.body.some(isBad)).flatMap((c) => c.body.map((r) => r.id))
+
+for (const status of [400, 413, 422]) {
+  await test(`one row the server refuses (${status}) is set aside and every other row is delivered exactly once`, async () => {
+    const bad = new Set()
+    const server = refusingServer((r) => bad.has(r.id), status)
+    const { t, storage } = make({ server })
+    await t.setConsent({ usage: true, content: false })
+    const rows = []
+    for (let i = 0; i < 30; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+    bad.add(rows[0].id)
+    await t.flush({ force: true })
+    const ids = accepted(server, (r) => bad.has(r.id))
+    for (const r of rows.slice(1)) assert.equal(ids.filter((x) => x === r.id).length, 1, 'each good row is delivered once')
+    assert.equal(t.status().pending, 0, 'nothing is left blocking the queue')
+    assert.match(t.status().lastError, /1 event\(s\) the server refused/)
+    // the refused row stays queued for its account, across a restart, and is not sent again
+    const again = make({ storage, server })
+    const before = server.calls.length
+    again.t.track('view.open', { target: 'later' })
+    await again.t.flush({ force: true })
+    assert.equal(again.t.status().pending, 0)
+    assert.equal(server.calls.length, before + 1, 'one request for the new row; the refused row is not retried')
+    assert.ok(storage.s.queue.includes(rows[0].id))
+    // withdrawal clears it with the rest of this account's unsent rows
+    await again.t.setConsent({ usage: false, content: false })
+    assert.ok(!storage.s.queue.includes(rows[0].id))
+  })
+}
+
+await test('a request-wide 400 or 413 sets nothing aside and costs two requests per flush', async () => {
+  for (const [status, body] of [[400, '{"code":"PGRST204","message":"Could not find the column"}'], [413, '<html>Payload Too Large</html>']]) {
+    const server = refusingServer(() => true, status, body)
+    const { t } = make({ server })
+    await t.setConsent({ usage: true, content: false })
+    for (let i = 0; i < 300; i++) t.track('view.open', { target: `v${i}` })
+    const pending = t.status().pending
+    server.calls.length = 0
+    await t.flush({ force: true })
+    assert.equal(server.calls.length, 2, 'the batch, then its first row alone')
+    assert.equal(server.calls[1].body.length, 1)
+    assert.equal(t.status().pending, pending, 'every row is still pending')
+    assert.match(t.status().lastError, new RegExp(String(status)))
+  }
+})
+
+await test('refused rows at the head of the queue do not look like a request-wide error', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 10; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (const r of rows.slice(0, 5)) bad.add(r.id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.match(t.status().lastError, /5 event\(s\) the server refused/)
+})
+
+await test('a refused newest row is not mistaken for a request-wide error', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 10; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[9].id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 1, 'every other row is delivered')
+  t.track('view.open', { target: 'newer' })
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.match(t.status().lastError, /1 event\(s\) the server refused/)
+  const ids = accepted(server, (r) => bad.has(r.id))
+  assert.equal(new Set(ids).size, ids.length, 'no row delivered twice')
+})
+
+await test('bad rows at both ends of a batch, and between good ones, never block the queue', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 12; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (const i of [1, 5, 11]) bad.add(rows[i].id)
+  await t.flush({ force: true })
+  // the last row has no accepted row after it yet, so it waits; nothing else is held back
+  assert.equal(t.status().pending, 1)
+  assert.match(t.status().lastError, /2 event\(s\) the server refused/)
+  t.track('view.open', { target: 'newer' })
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.match(t.status().lastError, /3 event\(s\) the server refused/)
+})
+
+await test('two refused rows at the very head of the queue drain', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id) || r.event_type === 'consent.granted')
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 6; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[0].id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.match(t.status().lastError, /2 event\(s\) the server refused/)
+})
+
+await test('a value-level code refused for every row (a new server rule) sets nothing aside', async () => {
+  for (const code of ['23514', '22003', '23502', '42501']) {
+    const server = refusingServer(() => true, 400, JSON.stringify({ code }))
+    const { t } = make({ server })
+    await t.setConsent({ usage: true, content: false })
+    for (let i = 0; i < 6; i++) t.track('view.open', { target: `v${i}` })
+    const pending = t.status().pending
+    await t.flush({ force: true })
+    assert.equal(t.status().pending, pending, `code ${code}: every row is still pending`)
+    assert.match(t.status().lastError, /400/)
+  }
+})
+
+await test('a schema error after an accepted batch sets nothing aside', async () => {
+  let n = 0
+  const server = stubServer()
+  server.fetch = async (url, init = {}) => {
+    server.calls.push({ url, method: init.method })
+    if (init.method !== 'POST') return new Response(null, { status: 201 })
+    return n++ === 0 ? new Response(null, { status: 201 }) : new Response('{"code":"PGRST204"}', { status: 400 })
+  }
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  for (let i = 0; i < MAX_BATCH + 6; i++) t.track('view.open', { target: `v${i}` })
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 7, 'the rows after the accepted batch stay pending (consent row + 206 tracked - 200 sent)')
+  assert.doesNotMatch(t.status().lastError, /refused/)
+})
+
+await test('refusals after an accepted row, with none accepted after them, set nothing aside', async () => {
+  let n = 0
+  const server = stubServer()
+  server.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    server.calls.push({ url, method: init.method, body })
+    if (init.method !== 'POST') return new Response(null, { status: 201 })
+    if (body.length > 1) return new Response('{"code":"23514"}', { status: 400 })
+    return n++ === 0 ? new Response(null, { status: 201 }) : new Response('{"code":"23514"}', { status: 400 })
+  }
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  for (let i = 0; i < 3; i++) t.track('view.open', { target: `v${i}` })
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 3, 'the three rows after the accepted one stay pending')
+  assert.doesNotMatch(t.status().lastError ?? '', /refused/)
+})
+
+await test('twenty refused rows ahead of a valid one still drain', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id) || r.event_type === 'consent.granted')
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 21; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (const r of rows.slice(0, 19)) bad.add(r.id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.match(t.status().lastError, /20 event\(s\) the server refused/)
+})
+
+await test('a long streak of refusals between two accepted rows sets nothing aside', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 24; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (const r of rows.slice(1, 22)) bad.add(r.id) // 21 refusals after v0, then v22 and v23 accepted
+  await t.flush({ force: true })
+  assert.doesNotMatch(t.status().lastError, /refused/)
+  assert.ok(t.status().pending >= 21, 'the streak stays pending for a later retry')
+})
+
+await test('set-aside rows do not count toward the auto-flush threshold', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 2 * FLUSH_AT + 20; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (let i = 0; i < rows.length - 1; i += 2) bad.add(rows[i].id)
+  await t.flush({ force: true })
+  assert.match(t.status().lastError, new RegExp(`${FLUSH_AT + 10} event\\(s\\) the server refused`))
+  const before = server.calls.length
+  t.track('view.open', { target: 'one more' })
+  await new Promise((r) => setTimeout(r, 5))
+  assert.equal(server.calls.length, before, 'one new event does not trigger an upload')
+})
+
+await test('signing out or switching account stops a running isolation', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const inner = server.fetch
+  let ctxRef
+  let singles = 0
+  server.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    if (body && body.length === 1 && ++singles === 1) ctxRef.email = 'other@example.org'
+    return inner(url, init)
+  }
+  const m = make({ server })
+  ctxRef = m.ctx
+  await m.t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 30; i++) rows.push(m.t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[0].id)
+  await m.t.flush({ force: true })
+  const one = server.calls.filter((c) => c.method === 'POST' && c.body.length === 1).length
+  assert.equal(one, 1, 'no further request for the previous account after the switch')
+})
+
+await test('a queue holding only set-aside rows makes no requests', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 4; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[1].id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  const before = server.calls.length
+  await t.flush({ force: true })
+  assert.equal(server.calls.length, before)
+})
+
+await test('withdrawal stops a running isolation before its next request', async () => {
+  const bad = new Set()
+  let release
+  const gate = new Promise((r) => { release = r })
+  const server = refusingServer((r) => bad.has(r.id))
+  const inner = server.fetch
+  let singlesSeen = 0
+  server.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    if (body && body.length === 1 && ++singlesSeen === 2) await gate
+    return inner(url, init)
+  }
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 50; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[0].id)
+  const running = t.flush({ force: true })
+  await new Promise((r) => setTimeout(r, 10))
+  const withdrawing = t.setConsent({ usage: false, content: false })
+  release()
+  await running
+  await withdrawing
+  const singles = server.calls.filter((c) => c.method === 'POST' && c.body.length === 1 && c.body[0].event_type === 'view.open').length
+  assert.ok(singles <= 2, `stopped after the request in flight: ${singles}`)
+})
+
+await test('a large backlog with many refused rows is paced across flushes', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 2000; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  for (let i = 0; i < 2000; i += 200) bad.add(rows[i].id)
+  bad.add(rows[1999].id)
+  server.calls.length = 0
+  await t.flush({ force: true })
+  const singlePosts = server.calls.filter((c) => c.method === 'POST' && c.body.length === 1).length
+  assert.ok(singlePosts <= core.MAX_SINGLE_POSTS, `bounded: ${singlePosts}`)
+  // two refused full batches and a one-row tail stay within the budget too
+  const s2 = refusingServer((r) => r.target === 'v0' || r.target === 'v200')
+  const t2 = make({ server: s2 }).t
+  await t2.setConsent({ usage: true, content: false })
+  for (let i = 0; i < 2 * core.MAX_BATCH; i++) t2.track('view.open', { target: `v${i}` })
+  s2.calls.length = 0
+  await t2.flush({ force: true })
+  const one = s2.calls.filter((c) => c.method === 'POST' && c.body.length === 1).length
+  assert.ok(one <= core.MAX_SINGLE_POSTS, `bounded with a tail: ${one}`)
+  for (let i = 0; i < 20 && t.status().pending > 1; i++) await t.flush({ force: true })
+  assert.equal(t.status().pending, 1, 'only the refused newest row waits')
+})
+
+await test('refused rows of one account never affect another account on the same computer', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id))
+  const { t, ctx, storage } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const a = [t.track('view.open', { target: 'a1' }), t.track('view.open', { target: 'a2' })]
+  bad.add(a[0].id)
+  await t.flush({ force: true })
+  ctx.email = 'other@example.org'
+  await t.setConsent({ usage: true, content: false })
+  t.track('view.open', { target: 'b1' })
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.equal(t.status().lastError, undefined, 'the other account sees no refused rows')
+  await t.setConsent({ usage: false, content: false })
+  assert.ok(storage.s.queue.includes(a[0].id), "withdrawing B keeps A's set-aside row")
+})
+
+await test('a 5xx still stops and retries later, without setting rows aside', async () => {
+  const { t, server } = make()
+  await t.setConsent({ usage: true, content: false })
+  t.track('view.open', { target: 'a' })
+  server.status = 503
+  await t.flush({ force: true })
+  assert.ok(t.status().pending > 0)
+  assert.match(t.status().lastError, /503/)
 })
 
 console.log(`\n${passed} passed`)

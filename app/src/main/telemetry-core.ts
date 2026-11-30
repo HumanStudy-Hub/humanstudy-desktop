@@ -27,7 +27,25 @@ export const QUEUE_CAP = 5_000
 export const RECENT_CAP = 100
 /** Server accepts occurred_at within the last 30 days; keep an hour of margin. */
 export const MAX_AGE_MS = 30 * 86_400_000 - 3_600_000
+/** The server's limit for duration_ms (desktop_events and research_events both check 0..24 h). */
+export const MAX_DURATION_MS = 86_400_000
 const MAX_BACKOFF_MS = 10 * 60_000
+/** Responses that refuse the request body (not the server's health); see doFlush. */
+const REFUSED = new Set([400, 413, 422])
+/** PostgREST codes for a row whose own value breaks a rule: data exceptions (22xxx) and check violations (23514). */
+const ROW_ERROR = /^(22[0-9A-Z]{3}|23514)$/
+/** Consecutive value-level refusals (since the last acceptance) after which the refusal counts as request-wide. */
+const MAX_UNPROVEN = 20
+/** Single-row requests one flush may make while isolating refused rows; the next flush continues. */
+export const MAX_SINGLE_POSTS = 400
+async function errorCode(res: Response): Promise<string> {
+  try {
+    const body = (await res.clone().json()) as { code?: unknown }
+    return typeof body?.code === 'string' ? body.code : ''
+  } catch {
+    return ''
+  }
+}
 
 /**
  * Events whose payload is the researcher's own work (messages, tool calls, program versions,
@@ -58,6 +76,9 @@ export interface StoredState {
 interface QueueEntry {
   acct: string
   row: TelemetryRow
+  /** The status the server refused this row with, on its own while rows around it were accepted.
+   *  The row stays queued (per account, cleared by withdrawal and deletion) but is not sent again. */
+  refused?: number
 }
 
 export interface TelemetryAuth {
@@ -471,9 +492,12 @@ export function sanitizeEvent(
   if (conversation && !ctx.content) return null
   const target = typeof opts.target === 'string' && opts.target ? scrubString(opts.target, ctx).slice(0, 160) : null
   const d = opts.durationMs
-  const duration = typeof d === 'number' && Number.isFinite(d) ? Math.min(Math.max(0, Math.round(d)), 2_147_483_647) : null
+  const raw = typeof d === 'number' && Number.isFinite(d) ? Math.max(0, Math.round(d)) : null
+  const duration = raw === null ? null : Math.min(raw, MAX_DURATION_MS)
   let metadata = (cleanValue(opts.metadata ?? {}, ctx, conversation, 0) ?? {}) as Record<string, unknown>
   if (typeof metadata !== 'object' || Array.isArray(metadata)) metadata = {}
+  // A session left open for days is real; keep its length without breaking the server's 24 h check.
+  if (raw !== null && raw > MAX_DURATION_MS) metadata = { ...metadata, duration_ms_uncapped: raw }
 
   const pid = typeof opts.projectId === 'string' && opts.projectId.length >= 8 && opts.projectId.length <= 80 ? opts.projectId : null
   const platform = ['darwin', 'win32', 'linux'].includes(base.platform) ? base.platform : 'linux'
@@ -562,11 +586,13 @@ export function createTelemetry(deps: TelemetryDeps) {
   st.writeState(state)
   const sessionId = randomUUID()
   let queue: QueueEntry[] = parseQueue(st.readQueue())
-  let recent: TelemetryRecent[] = st.readRecent().slice(-RECENT_CAP)
+  let recent: TelemetryRecent[] = st.readRecent().slice(-RECENT_CAP).map((r) => (r && r.row && r.status === 'pending' ? { ...r, row: capDuration(r.row) } : r))
   let failures = 0
   let nextAttemptAt = 0
   let lastError: string | undefined
   let inflight: Promise<void> | null = null
+  /** Set while consent is being withdrawn, so a running flush stops before its next request. */
+  let stopRequested = false
 
   function parseQueue(text: string): QueueEntry[] {
     const out: QueueEntry[] = []
@@ -574,12 +600,20 @@ export function createTelemetry(deps: TelemetryDeps) {
       if (!line.trim()) continue
       try {
         const e = JSON.parse(line) as QueueEntry
-        if (e && typeof e.acct === 'string' && e.row && typeof e.row.id === 'string') out.push(e)
+        if (e && typeof e.acct === 'string' && e.row && typeof e.row.id === 'string') out.push({ ...e, row: capDuration(e.row) })
       } catch {
         /* a torn last line from a crash */
       }
     }
     return out
+  }
+  /** Rows queued by older versions could carry a duration over the server's limit (one such row blocked a whole queue). */
+  function capDuration(row: TelemetryRow): TelemetryRow {
+    const d = row.duration_ms
+    if (typeof d !== 'number' || (Number.isInteger(d) && d >= 0 && d <= MAX_DURATION_MS)) return row
+    const fixed = Number.isFinite(d) ? Math.min(Math.max(0, Math.round(d)), MAX_DURATION_MS) : null
+    const metadata = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata) ? row.metadata : {}
+    return { ...row, duration_ms: fixed, metadata: Number.isFinite(d) && d > MAX_DURATION_MS ? { ...metadata, duration_ms_uncapped: Math.round(d) } : metadata }
   }
   const saveQueue = (): void => st.writeQueue(queue.map((e) => JSON.stringify(e)).join('\n') + (queue.length ? '\n' : ''))
   const saveState = (): void => st.writeState(state)
@@ -598,6 +632,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     return c
   }
 
+  const refusedCount = (acct: string | null): number => (acct ? queue.filter((e) => e.acct === acct && e.refused).length : 0)
   function status(): TelemetryStatus {
     const acct = currentAcct()
     const c = consent()
@@ -609,9 +644,9 @@ export function createTelemetry(deps: TelemetryDeps) {
       content: Boolean(c?.usage && c?.content),
       decidedAt: c?.decidedAt,
       sent: state.sent,
-      pending: acct ? queue.filter((e) => e.acct === acct).length : 0,
+      pending: acct ? queue.filter((e) => e.acct === acct && !e.refused).length : 0,
       lastSentAt: state.lastSentAt,
-      lastError,
+      lastError: lastError ?? (refusedCount(acct) ? `${refusedCount(acct)} event(s) the server refused are kept on this computer` : undefined),
     }
   }
 
@@ -622,7 +657,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     recent.push({ row, status: 'pending' })
     if (recent.length > RECENT_CAP) recent = recent.slice(-RECENT_CAP)
     saveRecent()
-    if (queue.filter((e) => e.acct === acct).length >= FLUSH_AT) void flush()
+    if (queue.filter((e) => e.acct === acct && !e.refused).length >= FLUSH_AT) void flush()
   }
 
   function build(type: string, opts: TelemetryTrackOptions, ctx: { projectDir?: string }, content: boolean): TelemetryRow | null {
@@ -660,7 +695,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     const acct = currentAcct()
     if (!acct) return
     if (!force && now() < nextAttemptAt) return
-    if (!queue.some((e) => e.acct === acct)) return
+    if (!queue.some((e) => e.acct === acct && !e.refused)) return
     let auth: TelemetryAuth | null
     try {
       auth = await deps.auth()
@@ -670,9 +705,35 @@ export function createTelemetry(deps: TelemetryDeps) {
     }
     if (!auth) return
     const deferred = new Set<string>()
+    // After a 400/413/422 on a batch, one bad row must never hold every later event back (it did: one
+    // over-long session from October blocked a queue for weeks). The batch's rows then go one at a time.
+    // A row is set aside (kept queued for its account, not sent again) only when PostgREST says its own
+    // value breaks a rule (22xxx data exception, 23514 check violation) AND a later row of the same run
+    // is accepted, which shows the server and schema still take rows. Refused rows wait as candidates
+    // until such an acceptance; candidates with none after them stay pending. Uncoded or other refusals,
+    // or a run with no acceptance, are request-wide: nothing is set aside and the usual backoff applies.
+    let singles = 0
+    let runAccepted = false
+    let isolated = false
+    let candidates: { e: QueueEntry; status: number }[] = []
+    let budget = MAX_SINGLE_POSTS
+    /** A later acceptance proves the candidates before it were refused on their own. */
+    const setAside = (): void => {
+      for (const { e, status } of candidates) {
+        e.refused = status
+        recent = recent.map((r) => (r.row.id === e.row.id && r.status === 'pending' ? { ...r, status: 'dropped' } : r))
+      }
+      candidates = []
+    }
+    const skipped = new Set<string>()
     for (;;) {
-      const batch = queue.filter((e) => e.acct === acct && !deferred.has(e.row.id)).slice(0, MAX_BATCH)
+      // stop when consent is being withdrawn, or the account changed or signed out mid-flush
+      if (stopRequested || currentAcct() !== acct) break
+      const single = singles > 0
+      const batch = queue.filter((e) => e.acct === acct && !e.refused && !deferred.has(e.row.id) && !skipped.has(e.row.id)).slice(0, single ? 1 : MAX_BATCH)
       if (!batch.length) break
+      // once isolating, every request counts against the flush budget
+      if (isolated && budget-- <= 0) { nextAttemptAt = now() + FLUSH_INTERVAL_MS; break }
       const ids = new Set(batch.map((e) => e.row.id))
       let res: Response
       try {
@@ -691,7 +752,12 @@ export function createTelemetry(deps: TelemetryDeps) {
         fail((e as Error).message || 'network error')
         break
       }
+      if (single) singles--
       if (res.ok) {
+        if (single) {
+          runAccepted = true
+          setAside()
+        }
         removeIds(ids, 'sent')
         state.sent += ids.size
         state.lastSentAt = new Date(now()).toISOString()
@@ -702,9 +768,26 @@ export function createTelemetry(deps: TelemetryDeps) {
         // A server still using the 30-day policy must not hold up recent records.
         // Old records remain queued and are attempted again on a later flush.
         for (const e of batch) if (Date.parse(e.row.occurred_at) < now() - MAX_AGE_MS) deferred.add(e.row.id)
+      } else if (REFUSED.has(res.status) && !single && batch.length > 1) {
+        singles = batch.length
+        isolated = true
+        runAccepted = false
+        candidates = []
+        continue
+      } else if (REFUSED.has(res.status) && single && ROW_ERROR.test(await errorCode(res))) {
+        candidates.push({ e: batch[0], status: res.status })
+        skipped.add(batch[0].row.id)
+        // a long streak of refusals since the last acceptance looks like a server-side change, not bad rows
+        if (candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
       } else {
         fail(`server returned ${res.status}`)
+        candidates = []
         break
+      }
+      if (single && singles === 0) {
+        // candidates with no acceptance after them stay pending (skipped for the rest of this flush)
+        if (!runAccepted && candidates.length) { fail('server returned 400'); candidates = []; break }
+        candidates = []
       }
     }
     if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`)
@@ -728,7 +811,12 @@ export function createTelemetry(deps: TelemetryDeps) {
     const usage = Boolean(next.usage)
     const content = usage && Boolean(next.content)
     const prev = consent()
-    if (inflight) await inflight.catch(() => undefined)
+    if (prev?.usage && !usage) stopRequested = true
+    try {
+      if (inflight) await inflight.catch(() => undefined)
+    } finally {
+      stopRequested = false
+    }
     state.consent = { version: CONSENT_VERSION, usage, content, decidedAt: new Date(now()).toISOString(), acct }
     saveState()
     // Not `content`: that key is reserved for message text and stripped by the sanitizer.
