@@ -904,12 +904,12 @@ await test('an over-long duration queued by an older version is capped on load',
   assert.equal(sent.metadata.duration_ms_uncapped, 126_359_118)
 })
 
-function refusingServer(isBad, status = 400, body = '{"code":"23514"}') {
+function refusingServer(isBad, status = 400, errorBody = '{"code":"23514"}') {
   const server = stubServer()
   server.fetch = async (url, init = {}) => {
     const body = init.body ? JSON.parse(init.body) : null
     server.calls.push({ url, method: init.method, body })
-    if (init.method === 'POST' && body.some(isBad)) return new Response(body, { status })
+    if (init.method === 'POST' && body.some(isBad)) return new Response(errorBody, { status })
     return new Response(null, { status: 201 })
   }
   return server
@@ -1001,6 +1001,75 @@ await test('bad rows at both ends of a batch, and between good ones, never block
   assert.match(t.status().lastError, /3 event\(s\) the server refused/)
 })
 
+await test('two refused rows at the very head of the queue drain', async () => {
+  const bad = new Set()
+  const server = refusingServer((r) => bad.has(r.id) || r.event_type === 'consent.granted')
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 6; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[0].id)
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 0)
+  assert.match(t.status().lastError, /2 event\(s\) the server refused/)
+})
+
+await test('a value-level code refused for every row (a new server rule) sets nothing aside', async () => {
+  for (const code of ['23514', '22003', '23502', '42501']) {
+    const server = refusingServer(() => true, 400, JSON.stringify({ code }))
+    const { t } = make({ server })
+    await t.setConsent({ usage: true, content: false })
+    for (let i = 0; i < 6; i++) t.track('view.open', { target: `v${i}` })
+    const pending = t.status().pending
+    await t.flush({ force: true })
+    assert.equal(t.status().pending, pending, `code ${code}: every row is still pending`)
+    assert.match(t.status().lastError, /400/)
+  }
+})
+
+await test('a schema error after an accepted batch sets nothing aside', async () => {
+  let n = 0
+  const server = stubServer()
+  server.fetch = async (url, init = {}) => {
+    server.calls.push({ url, method: init.method })
+    if (init.method !== 'POST') return new Response(null, { status: 201 })
+    return n++ === 0 ? new Response(null, { status: 201 }) : new Response('{"code":"PGRST204"}', { status: 400 })
+  }
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  for (let i = 0; i < MAX_BATCH + 6; i++) t.track('view.open', { target: `v${i}` })
+  await t.flush({ force: true })
+  assert.equal(t.status().pending, 7, 'the rows after the accepted batch stay pending (consent row + 206 tracked - 200 sent)')
+  assert.doesNotMatch(t.status().lastError, /refused/)
+})
+
+await test('withdrawal stops a running isolation before its next request', async () => {
+  const bad = new Set()
+  let release
+  const gate = new Promise((r) => { release = r })
+  const server = refusingServer((r) => bad.has(r.id))
+  const inner = server.fetch
+  let singlesSeen = 0
+  server.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    if (body && body.length === 1 && ++singlesSeen === 2) await gate
+    return inner(url, init)
+  }
+  const { t } = make({ server })
+  await t.setConsent({ usage: true, content: false })
+  const rows = []
+  for (let i = 0; i < 50; i++) rows.push(t.track('view.open', { target: `v${i}` }))
+  bad.add(rows[0].id)
+  const running = t.flush({ force: true })
+  await new Promise((r) => setTimeout(r, 10))
+  const withdrawing = t.setConsent({ usage: false, content: false })
+  release()
+  await running
+  await withdrawing
+  const singles = server.calls.filter((c) => c.method === 'POST' && c.body.length === 1 && c.body[0].event_type === 'view.open').length
+  assert.ok(singles <= 2, `stopped after the request in flight: ${singles}`)
+})
+
 await test('a large backlog with many refused rows is paced across flushes', async () => {
   const bad = new Set()
   const server = refusingServer((r) => bad.has(r.id))
@@ -1011,7 +1080,8 @@ await test('a large backlog with many refused rows is paced across flushes', asy
   for (let i = 0; i < 2000; i += 200) bad.add(rows[i].id)
   server.calls.length = 0
   await t.flush({ force: true })
-  assert.ok(server.calls.length <= core.MAX_SINGLE_POSTS + 20, `bounded: ${server.calls.length}`)
+  const singlePosts = server.calls.filter((c) => c.method === 'POST' && c.body.length === 1).length
+  assert.ok(singlePosts <= core.MAX_SINGLE_POSTS, `bounded: ${singlePosts}`)
   for (let i = 0; i < 20 && t.status().pending; i++) await t.flush({ force: true })
   assert.equal(t.status().pending, 0)
 })

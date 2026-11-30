@@ -32,8 +32,10 @@ export const MAX_DURATION_MS = 86_400_000
 const MAX_BACKOFF_MS = 10 * 60_000
 /** Responses that refuse the request body (not the server's health); see doFlush. */
 const REFUSED = new Set([400, 413, 422])
-/** PostgREST codes for a row that breaks a column rule: data exceptions (22xxx) and constraint violations (23xxx). */
-const ROW_ERROR = /^2[23][0-9A-Z]{3}$/
+/** PostgREST codes for a row whose own value breaks a rule: data exceptions (22xxx) and check violations (23514). */
+const ROW_ERROR = /^(22[0-9A-Z]{3}|23514)$/
+/** Value-level refusals in one run, with nothing accepted yet, after which the refusal counts as request-wide. */
+const MAX_UNPROVEN = 20
 /** Single-row requests one flush may make while isolating refused rows; the next flush continues. */
 export const MAX_SINGLE_POSTS = 400
 async function errorCode(res: Response): Promise<string> {
@@ -589,6 +591,8 @@ export function createTelemetry(deps: TelemetryDeps) {
   let nextAttemptAt = 0
   let lastError: string | undefined
   let inflight: Promise<void> | null = null
+  /** Set while consent is being withdrawn, so a running flush stops before its next request. */
+  let stopRequested = false
 
   function parseQueue(text: string): QueueEntry[] {
     const out: QueueEntry[] = []
@@ -703,20 +707,32 @@ export function createTelemetry(deps: TelemetryDeps) {
     const deferred = new Set<string>()
     // After a 400/413/422 on a batch, one bad row must never hold every later event back (it did: one
     // over-long session from October blocked a queue for weeks). The batch's rows then go one at a time.
-    // A row is set aside (kept queued for its account, not sent again) only when the server says the row
-    // itself breaks a column rule (PostgREST data/constraint codes 22xxx/23xxx), or when the server has
-    // already accepted a row in this flush. Otherwise the refusal is treated as request-wide (proxy limit,
-    // schema change): nothing is set aside and the usual backoff applies.
+    // A row is set aside (kept queued for its account, not sent again) only when PostgREST says its own
+    // value breaks a rule (22xxx data exception, 23514 check violation) AND another row of the same run
+    // was accepted, which shows the server and schema are fine. Refused rows wait as candidates until
+    // that acceptance. Uncoded or other refusals, or a run with no acceptance, are request-wide:
+    // nothing is set aside and the usual backoff applies.
     let singles = 0
-    let accepted = false
+    let runAccepted = false
+    let candidates: { e: QueueEntry; status: number }[] = []
     let budget = MAX_SINGLE_POSTS
+    const settle = (): void => {
+      if (runAccepted) for (const { e, status } of candidates) {
+        e.refused = status
+        recent = recent.map((r) => (r.row.id === e.row.id && r.status === 'pending' ? { ...r, status: 'dropped' } : r))
+      }
+      candidates = []
+    }
+    const skipped = new Set<string>()
     for (;;) {
+      if (stopRequested) break
       const single = singles > 0
-      if (single && budget-- <= 0) { nextAttemptAt = now() + FLUSH_INTERVAL_MS; break }
-      const batch = queue.filter((e) => e.acct === acct && !e.refused && !deferred.has(e.row.id)).slice(0, single ? 1 : MAX_BATCH)
+      if (single && budget <= 0) { nextAttemptAt = now() + FLUSH_INTERVAL_MS; break }
+      const batch = queue.filter((e) => e.acct === acct && !e.refused && !deferred.has(e.row.id) && !skipped.has(e.row.id)).slice(0, single ? 1 : MAX_BATCH)
       if (!batch.length) break
       const ids = new Set(batch.map((e) => e.row.id))
       let res: Response
+      if (single) budget--
       try {
         res = await deps.fetch(`${auth.supabaseUrl}/rest/v1/desktop_events`, {
           method: 'POST',
@@ -735,7 +751,7 @@ export function createTelemetry(deps: TelemetryDeps) {
       }
       if (single) singles--
       if (res.ok) {
-        accepted = true
+        if (single) runAccepted = true
         removeIds(ids, 'sent')
         state.sent += ids.size
         state.lastSentAt = new Date(now()).toISOString()
@@ -748,14 +764,24 @@ export function createTelemetry(deps: TelemetryDeps) {
         for (const e of batch) if (Date.parse(e.row.occurred_at) < now() - MAX_AGE_MS) deferred.add(e.row.id)
       } else if (REFUSED.has(res.status) && !single && batch.length > 1) {
         singles = batch.length
-      } else if (REFUSED.has(res.status) && (single || batch.length === 1) && (accepted || ROW_ERROR.test(await errorCode(res)))) {
-        batch[0].refused = res.status
-        recent = recent.map((r) => (r.row.id === batch[0].row.id && r.status === 'pending' ? { ...r, status: 'dropped' } : r))
+        runAccepted = false
+        candidates = []
+        continue
+      } else if (REFUSED.has(res.status) && single && ROW_ERROR.test(await errorCode(res))) {
+        candidates.push({ e: batch[0], status: res.status })
+        skipped.add(batch[0].row.id)
+        if (!runAccepted && candidates.length >= MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
       } else {
         fail(`server returned ${res.status}`)
+        candidates = []
         break
       }
+      if (single && singles === 0) {
+        if (!runAccepted && candidates.length) { fail('server returned 400'); candidates = []; break }
+        settle()
+      }
     }
+    settle()
     if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`)
     saveQueue()
     saveState()
@@ -777,7 +803,12 @@ export function createTelemetry(deps: TelemetryDeps) {
     const usage = Boolean(next.usage)
     const content = usage && Boolean(next.content)
     const prev = consent()
-    if (inflight) await inflight.catch(() => undefined)
+    if (prev?.usage && !usage) stopRequested = true
+    try {
+      if (inflight) await inflight.catch(() => undefined)
+    } finally {
+      stopRequested = false
+    }
     state.consent = { version: CONSENT_VERSION, usage, content, decidedAt: new Date(now()).toISOString(), acct }
     saveState()
     // Not `content`: that key is reserved for message text and stripped by the sanitizer.
