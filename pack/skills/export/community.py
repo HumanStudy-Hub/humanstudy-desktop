@@ -639,20 +639,29 @@ def plan(root, checks_passed=None, held_texts=None, library_attested=None):
     return out
 
 
-def located_strings(value, path=""):
-    """Every string in a Program with a readable location: list items by their id when they have one
-    ("nodes/n3/label", "issues/2/text"); dictionary keys are reported at their parent's location."""
+SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_.:-]{1,40}")
+
+
+def located_strings(value, path="", safe=lambda segment: True):
+    """Every string in a Program with a readable location ("nodes/n3/label", "issues/2/text"): list items by their
+    id, dictionary entries by their key, but only when that id or key is a short plain name that `safe` accepts;
+    otherwise by position ("#2"), so a location never repeats source wording or a file path. A string that is itself
+    a dictionary key is reported as "<location> (key)"."""
+    def label(name, position):
+        return name if isinstance(name, str) and SAFE_SEGMENT.fullmatch(name) and safe(name) else "#%d" % position
+    join = lambda segment: "%s/%s" % (path, segment) if path else segment
     if isinstance(value, str):
-        yield path or "/", value
+        yield path or "(top level)", value
     elif isinstance(value, dict):
-        for k, v in value.items():
+        for position, (k, v) in enumerate(value.items()):
+            where = join(label(k, position))
             if isinstance(k, str):
-                yield path or "/", k
-            yield from located_strings(v, "%s/%s" % (path, k) if path else str(k))
+                yield where + " (key)", k
+            yield from located_strings(v, where, safe)
     elif isinstance(value, list):
-        for i, v in enumerate(value):
-            ident = v.get("id") if isinstance(v, dict) and isinstance(v.get("id"), str) else str(i)
-            yield from located_strings(v, "%s/%s" % (path, ident) if path else ident)
+        for position, v in enumerate(value):
+            ident = v.get("id") if isinstance(v, dict) else None
+            yield from located_strings(v, join(label(ident, position) if isinstance(ident, str) else str(position)), safe)
 
 
 def program_only_projection(root, program, licensed, policy=None, wording=None, *, keep_binding=False, scope="program-only"):
@@ -727,14 +736,20 @@ def program_only_projection(root, program, licensed, policy=None, wording=None, 
         raise ValueError("The Program contains a private or local path. Keep a public citation or locator instead.")
 
     hits = {"held": [], "restricted": []}
-    for where, value in located_strings(program):
+    safe_name = lambda name: not wording.string_hit(name) and not has_private_reference({"path": name})
+    for where, value in located_strings(program, safe=safe_name):
         hit = wording.string_hit(value)
         if hit and where not in hits[hit]:
             hits[hit].append(where)
     for kind in ("held", "restricted"):
         if hits[kind]:
             # Name where it is, so the author (or the agent) can reword or remove exactly those strings.
-            shown = ", ".join(hits[kind][:12]) + (" and %d more" % (len(hits[kind]) - 12) if len(hits[kind]) > 12 else "")
+            listed = []
+            for where in hits[kind]:   # short enough for one line of the share dialog
+                if len(listed) == 8 or sum(len(w) + 2 for w in listed) + len(where) > 320:
+                    break
+                listed.append(where)
+            shown = ", ".join(listed) + (" and %d more" % (len(hits[kind]) - len(listed)) if len(hits[kind]) > len(listed) else "")
             raise ValueError("%s source wording appears in program.json at %s. Keep the material local and cite its source."
                              % ("Held" if kind == "held" else "Restricted", shown))
     extensions = program.setdefault("extensions", {})
