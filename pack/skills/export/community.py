@@ -639,6 +639,31 @@ def plan(root, checks_passed=None, held_texts=None, library_attested=None):
     return out
 
 
+SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_.:-]{1,40}")
+
+
+def located_strings(value, path="", safe=lambda segment: True):
+    """Every string in a Program with a readable location ("nodes/n3/label", "issues/2/text"): list items by their
+    id, dictionary entries by their key, but only when that id or key is a short plain name that `safe` accepts;
+    otherwise by position ("#2"), so a location never repeats source wording or a file path. A string that is itself
+    a dictionary key is reported as "<location> (key)"."""
+    def label(name, position):
+        return name if isinstance(name, str) and SAFE_SEGMENT.fullmatch(name) and safe(name) else "#%d" % position
+    join = lambda segment: "%s/%s" % (path, segment) if path else segment
+    if isinstance(value, str):
+        yield path or "(top level)", value
+    elif isinstance(value, dict):
+        for position, (k, v) in enumerate(value.items()):
+            where = join(label(k, position))
+            if isinstance(k, str):
+                yield where + " (key)", k
+            yield from located_strings(v, where, safe)
+    elif isinstance(value, list):
+        for position, v in enumerate(value):
+            ident = v.get("id") if isinstance(v, dict) else None
+            yield from located_strings(v, join(label(ident, position) if isinstance(ident, str) else "#%d" % position), safe)
+
+
 def program_only_projection(root, program, licensed, policy=None, wording=None, *, keep_binding=False, scope="program-only"):
     """The shareable study overview: the scholarly document without its local execution files. Excerpts and field
     wording from sources that cannot be redistributed are withheld and marked "Get from source" (URL or DOI plus
@@ -710,12 +735,27 @@ def program_only_projection(root, program, licensed, policy=None, wording=None, 
     if has_private_reference(program) or policy.private & research_sources(program):
         raise ValueError("The Program contains a private or local path. Keep a public citation or locator instead.")
 
-    for value in check_materials.strings(program):
+    hits = {"held": [], "restricted": []}
+    safe_name = lambda name: not wording.string_hit(name) and not has_private_reference({"path": name})
+    for where, value in located_strings(program, safe=safe_name):
         hit = wording.string_hit(value)
-        if hit == "held":
-            raise ValueError("Held source wording appears in program.json. Keep the material local and cite its source.")
-        if hit:
-            raise ValueError("Restricted source wording appears in program.json. Keep the material local and cite its source.")
+        if hit and not safe_name(where):   # the joined location itself must not spell out source wording
+            where = "(an entry whose location repeats the source)"
+        if hit and where not in hits[hit]:
+            hits[hit].append(where)
+    for kind in ("held", "restricted"):
+        if hits[kind]:
+            # Name where it is, so the author (or the agent) can reword or remove exactly those strings.
+            listed = []
+            for where in hits[kind]:   # short enough for one line of the share dialog
+                if len(listed) == 8 or sum(len(w) + 2 for w in listed) + len(where) > 320:
+                    if not listed:
+                        listed.append("(a deeply nested entry)")
+                    break
+                listed.append(where)
+            shown = ", ".join(listed) + (" and %d more" % (len(hits[kind]) - len(listed)) if len(hits[kind]) > len(listed) else "")
+            raise ValueError("%s source wording appears in program.json at %s. Keep the material local and cite its source."
+                             % ("Held" if kind == "held" else "Restricted", shown))
     extensions = program.setdefault("extensions", {})
     previous = extensions.get("communityExport") or {}
     previous_quotes = previous.get("withheldEvidenceQuotes") if isinstance(previous, dict) else None
