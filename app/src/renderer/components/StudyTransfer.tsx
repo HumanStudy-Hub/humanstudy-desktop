@@ -63,13 +63,22 @@ export function publishBlock(chosen: ShareLayerState, experiment: boolean): stri
   return ''
 }
 
+/** Missing paper title / first author / year: the agent can add them, so offer to hand it over. */
+const PAPER_META = /paper title, first author and (publication )?year|论文标题、第一作者和年份/i
+export const PAPER_META_PROMPT = 'Publishing needs the paper\'s title, first author and publication year. Take them from the paper in this project and put them in program.json "source": "title" as printed, "authors" as one string ("First Author, Second Author, …"), "venue" ending with the year in parentheses, e.g. "Journal, 12(3), 45-67 (1981)", and "doi" only if the paper prints one. Keep the other source fields as they are. Do not guess: if the paper is not in the project, ask me. Tell me when it is ready to publish again.'
+export function needsPaperMeta(text: string | undefined | null): boolean { return Boolean(text && PAPER_META.test(text)) }
+function PaperMetaFix({ text, onAskAgent }: { text: string | undefined | null; onAskAgent?(text: string): void }) {
+  if (!onAskAgent || !needsPaperMeta(text)) return null
+  return <p><button className="primary" onClick={() => onAskAgent(PAPER_META_PROMPT)}>{t('share.fix_paper')}</button></p>
+}
+
 const NAME_KEY = 'humanstudy.publish.name'
 const rememberedName = (): string => { try { return localStorage.getItem(NAME_KEY) ?? '' } catch { return '' } }
 const rememberName = (name: string): void => { try { localStorage.setItem(NAME_KEY, name) } catch { /* a convenience only */ } }
 
 /** Publish to community. The ZIP is built when this opens; the user reviews its exact files, the name and the
  *  affiliation, and only those bytes are uploaded. Submitting opens a public pull request right away. */
-function PublishConfirm({ dir, layer, results, busy, setBusy, onBack, onDone }: { dir: string; layer: ShareLayer; results: string[]; busy: boolean; setBusy(b: boolean): void; onBack(): void; onDone(): void }) {
+function PublishConfirm({ dir, layer, results, busy, setBusy, onBack, onDone, onAskAgent }: { dir: string; layer: ShareLayer; results: string[]; busy: boolean; setBusy(b: boolean): void; onBack(): void; onDone(): void; onAskAgent?(text: string): void }) {
   const [profile, setProfile] = useState<PublishProfile | null>(null)
   const [built, setBuilt] = useState<Extract<PublishPrepared, { ok: true }> | null>(null)
   const [name, setName] = useState('')
@@ -183,6 +192,7 @@ function PublishConfirm({ dir, layer, results, busy, setBusy, onBack, onDone }: 
         </>
       )}
       {error && <p className="home-error">{error}</p>}
+      <PaperMetaFix text={error} onAskAgent={onAskAgent} />
       <div className="row-end">
         <button className="ghost" onClick={onBack} disabled={busy}>{t('share.publish_back')}</button>
         {uncertain && <button className="ghost" onClick={() => void lookup()} disabled={busy}>{t('share.publish_check')}</button>}
@@ -195,7 +205,7 @@ function PublishConfirm({ dir, layer, results, busy, setBusy, onBack, onDone }: 
 }
 
 /** Sharing in three layers: the study overview, the runnable experiment, and ticked results and materials. */
-function ShareChoices({ dir, busy, setBusy, onSaved, onCancel }: { dir: string; busy: boolean; setBusy(b: boolean): void; onSaved(name: string): void; onCancel(): void }) {
+function ShareChoices({ dir, busy, setBusy, onSaved, onCancel, onAskAgent }: { dir: string; busy: boolean; setBusy(b: boolean): void; onSaved(name: string): void; onCancel(): void; onAskAgent?(text: string): void }) {
   const [plan, setPlan] = useState<SharePreview | null>(null)
   const [layer, setLayer] = useState<ShareLayer>('overview')
   const [ticked, setTicked] = useState<Set<string>>(() => new Set())
@@ -240,7 +250,7 @@ function ShareChoices({ dir, busy, setBusy, onSaved, onCancel }: { dir: string; 
   const tickedIds = useMemo(() => [...ticked].sort(), [ticked])
   if (publishing && plan && chosen?.available) return (
     <>
-      <PublishConfirm dir={dir} layer={experiment ? 'experiment' : 'overview'} results={tickedIds} busy={busy} setBusy={setBusy} onBack={() => setPublishing(false)} onDone={onCancel} />
+      <PublishConfirm dir={dir} layer={experiment ? 'experiment' : 'overview'} results={tickedIds} busy={busy} setBusy={setBusy} onBack={() => setPublishing(false)} onDone={onCancel} onAskAgent={onAskAgent} />
     </>
   )
   const resultName = (id: string, kind: string) => kind === 'trial' ? t('share.trial', { name: id.split('/').pop() ?? id }) : id.replace(/^artifacts\//, '')
@@ -258,6 +268,7 @@ function ShareChoices({ dir, busy, setBusy, onSaved, onCancel }: { dir: string; 
                 <span className="muted small">{t('share.overview_includes')}</span>
                 {plan.overview.available && (plan.overview.withheld ?? 0) > 0 && <span className="muted small">{t('share.withheld', { n: plan.overview.withheld ?? 0 })}</span>}
                 {!plan.overview.available && <span className="small home-error">{layerReason(plan.overview)}</span>}
+                {!plan.overview.available && <PaperMetaFix text={layerReason(plan.overview)} onAskAgent={onAskAgent} />}
               </span>
             </label>
             <label className="consent-choice">
@@ -299,9 +310,11 @@ function ShareChoices({ dir, busy, setBusy, onSaved, onCancel }: { dir: string; 
           )}
           <p className="small muted transfer-size">{t('share.never')}</p>
           {blocked && <p className="small muted">{blocked}</p>}
+          <PaperMetaFix text={blocked} onAskAgent={onAskAgent} />
         </>
       )}
       {error && <p className="home-error">{error}</p>}
+      <PaperMetaFix text={error} onAskAgent={onAskAgent} />
       <div className="row-end">
         <button className="ghost" onClick={onCancel} disabled={busy}>{t('home.cancel')}</button>
         <button className="ghost" onClick={() => setPublishing(true)} disabled={!chosen?.available || busy || Boolean(blocked)} title={blocked || undefined}>
@@ -315,8 +328,8 @@ function ShareChoices({ dir, busy, setBusy, onSaved, onCancel }: { dir: string; 
   )
 }
 
-export function ExportStudyDialog({ dir, onClose }: { dir: string; onClose(): void }) {
-  const [mode, setMode] = useState<'copy' | 'share'>('copy')
+export function ExportStudyDialog({ dir, onClose, initialMode = 'copy', onAskAgent }: { dir: string; onClose(): void; initialMode?: 'copy' | 'share'; onAskAgent?(text: string): void }) {
+  const [mode, setMode] = useState<'copy' | 'share'>(initialMode)
   const [preview, setPreview] = useState<StudyExportPreview | null>(null)
   const [conversations, setConversations] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -394,7 +407,7 @@ export function ExportStudyDialog({ dir, onClose }: { dir: string; onClose(): vo
             </div>
           </>
         ) : mode === 'share' ? (
-          <ShareChoices dir={dir} busy={busy} setBusy={setBusy} onSaved={setSaved} onCancel={onClose} />
+          <ShareChoices dir={dir} busy={busy} setBusy={setBusy} onSaved={setSaved} onCancel={onClose} onAskAgent={onAskAgent && ((text) => { onClose(); onAskAgent(text) })} />
         ) : (
           <>
             <p className="transfer-text muted">{t('transfer.intro')}</p>
@@ -441,6 +454,7 @@ export function ExportStudyDialog({ dir, onClose }: { dir: string; onClose(): vo
               </>
             )}
             {error && <p className="home-error">{error}</p>}
+            <PaperMetaFix text={error} onAskAgent={onAskAgent && ((text) => { onClose(); onAskAgent(text) })} />
             <div className="row-end">
               <button className="ghost" onClick={onClose} disabled={busy}>{t('home.cancel')}</button>
               <button className="primary" onClick={() => void save()} disabled={!preview || busy || tooBig}>

@@ -985,3 +985,5 @@ pre.diff { margin: 4px 0 0; padding: 8px 0; background: var(--bg-sunk); border-r
 
 /* Keep permission actions visible when the conversation is scrolled away from its latest turn. */
 .permission-requests { flex-shrink: 0; max-height: 35vh; overflow: auto; padding: 0 12px; }
+/* Chat pane width handle: overlays the pane border so the hairline stays single. */
+.pane-separator { flex: 0 0 7px; margin: 0 -4px 0 -3px; z-index: 2; background: transparent; }
