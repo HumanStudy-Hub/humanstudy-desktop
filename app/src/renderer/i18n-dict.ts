@@ -698,6 +698,7 @@ const ROWS: Row[] = [
   ['share.publish_err_not-reviewed', 'Tick "I reviewed these public files" to publish.', '勾选“我已检查这些公开文件”后才能发布。'],
   ['share.publish_err_no-name', 'Add the name to credit.', '请填写署名。'],
   ['share.fix_paper', 'Let the agent add them', '让助手补上'],
+  ['share.fix_wording', 'Let the agent reword them', '让助手改写'],
   ['share.publish_err_no-paper', 'The study needs the paper title, first author and year before it can be published. Ask the agent to add them.', '发布前需要论文标题、第一作者和年份。可以让助手补上。'],
   ['share.publish_err_too-large', 'The share is over the community library\'s 40 MB limit. Leave large results out and try again.', '分享内容超过社区研究库 40 MB 的上限。请去掉较大的结果后重试。'],
   ['share.publish_err_upload', 'The upload to HumanStudy Hub did not go through. Nothing was published; try again in a minute.', '上传到 HumanStudy Hub 未成功。没有发布任何内容；请稍后重试。'],

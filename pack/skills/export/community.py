@@ -639,6 +639,22 @@ def plan(root, checks_passed=None, held_texts=None, library_attested=None):
     return out
 
 
+def located_strings(value, path=""):
+    """Every string in a Program with a readable location: list items by their id when they have one
+    ("nodes/n3/label", "issues/2/text"); dictionary keys are reported at their parent's location."""
+    if isinstance(value, str):
+        yield path or "/", value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                yield path or "/", k
+            yield from located_strings(v, "%s/%s" % (path, k) if path else str(k))
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            ident = v.get("id") if isinstance(v, dict) and isinstance(v.get("id"), str) else str(i)
+            yield from located_strings(v, "%s/%s" % (path, ident) if path else ident)
+
+
 def program_only_projection(root, program, licensed, policy=None, wording=None, *, keep_binding=False, scope="program-only"):
     """The shareable study overview: the scholarly document without its local execution files. Excerpts and field
     wording from sources that cannot be redistributed are withheld and marked "Get from source" (URL or DOI plus
@@ -710,12 +726,17 @@ def program_only_projection(root, program, licensed, policy=None, wording=None, 
     if has_private_reference(program) or policy.private & research_sources(program):
         raise ValueError("The Program contains a private or local path. Keep a public citation or locator instead.")
 
-    for value in check_materials.strings(program):
+    hits = {"held": [], "restricted": []}
+    for where, value in located_strings(program):
         hit = wording.string_hit(value)
-        if hit == "held":
-            raise ValueError("Held source wording appears in program.json. Keep the material local and cite its source.")
-        if hit:
-            raise ValueError("Restricted source wording appears in program.json. Keep the material local and cite its source.")
+        if hit and where not in hits[hit]:
+            hits[hit].append(where)
+    for kind in ("held", "restricted"):
+        if hits[kind]:
+            # Name where it is, so the author (or the agent) can reword or remove exactly those strings.
+            shown = ", ".join(hits[kind][:12]) + (" and %d more" % (len(hits[kind]) - 12) if len(hits[kind]) > 12 else "")
+            raise ValueError("%s source wording appears in program.json at %s. Keep the material local and cite its source."
+                             % ("Held" if kind == "held" else "Restricted", shown))
     extensions = program.setdefault("extensions", {})
     previous = extensions.get("communityExport") or {}
     previous_quotes = previous.get("withheldEvidenceQuotes") if isinstance(previous, dict) else None
