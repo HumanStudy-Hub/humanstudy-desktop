@@ -563,7 +563,7 @@ export default function App() {
     if (session.id && agentReady && !session.stopping) {
       setPane('agent', true)
       sendInWorkspace(text, session.busy ? session.enqueue : session.send)
-    } else prefill(text)
+    } else prefill(text, true)
   }
 
   const transferDialogs = (

@@ -886,7 +886,7 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
                           for f in n.get("fields", []) if f.get("id") == "year" and isinstance(f.get("value"), int)), None)
     # The build skill puts the year in source.venue ("Journal, 12(3), 45-67 (1981)"): the last plausible year there.
     venue = str(paper.get("venue") or "")
-    venue_years = re.findall(r"\((1[89]\d\d|2[01]\d\d)\)", venue) or re.findall(r"(?<![\d-])(1[89]\d\d|2[01]\d\d)(?![\d-])", venue)
+    venue_years = re.findall(r"\((1[89]\d\d|2[01]\d\d)\)", venue) or re.findall(r"(?<![\w\-\u2013\u2014])(1[89]\d\d|2[01]\d\d)(?![\w\-\u2013\u2014])", venue)
     venue_year = int(venue_years[-1]) if venue_years else None
     authors = paper.get("authors") or original.get("authors") or bibliography.get("authors") or []
     authors = [authors] if isinstance(authors, str) else authors
