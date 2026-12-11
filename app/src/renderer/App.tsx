@@ -33,7 +33,7 @@ type Pane = 'agent' | 'program'
 const paneLabel = (p: Pane) => t(p === 'agent' ? 'app.agent' : 'app.workspace')
 
 /** Commands both the keyboard shortcuts and (later) the native menu run. */
-export type AppCommand = 'pane.toggle' | 'tab.show' | 'files.toggle' | 'settings.open' | 'project.fromPaper' | 'project.new' | 'project.open' | 'project.close' | 'selection.clear' | 'thread.new' | 'nav.back' | 'tab.close' | 'study.download' | 'study.open'
+export type AppCommand = 'pane.toggle' | 'tab.show' | 'files.toggle' | 'settings.open' | 'project.fromPaper' | 'project.new' | 'project.open' | 'project.close' | 'selection.clear' | 'thread.new' | 'nav.back' | 'tab.close' | 'study.download' | 'study.publish' | 'study.open'
 let commandHandler: ((command: AppCommand, arg?: string) => void) | null = null
 export function runCommand(command: AppCommand, arg?: string): void {
   commandHandler?.(command, arg)
@@ -80,6 +80,14 @@ export default function App() {
     setPane('program', true)
   }
   const chat = useRef<ChatHandle>(null)
+  // The chat pane's width: drag the line between the panes (double-click resets), kept across sessions.
+  const workspaceEl = useRef<HTMLElement>(null)
+  const [agentWidth, setAgentWidth] = useState(() => {
+    const saved = Number(localStorage.getItem(AGENT_WIDTH_KEY))
+    return Number.isFinite(saved) && saved >= AGENT_MIN ? saved : AGENT_DEFAULT
+  })
+  const clampAgent = (w: number) => Math.round(Math.max(AGENT_MIN, Math.min(w, (workspaceEl.current?.clientWidth ?? 1200) - PROGRAM_MIN)))
+  const saveAgentWidth = (w: number) => { setAgentWidth(w); localStorage.setItem(AGENT_WIDTH_KEY, String(w)) }
   const home = useRef<HomeHandle>(null)
   const update = useUpdateStatus()
   const workbench = useRef<WorkbenchHandle>(null)
@@ -275,6 +283,8 @@ export default function App() {
 
   // "Download this study" / "Open a downloaded study" (StudyTransfer.tsx; the work is in main/study-transfer.ts).
   const [exportDir, setExportDir] = useState<string | null>(null)
+  const [exportMode, setExportMode] = useState<'copy' | 'share'>('copy')
+  const openExport = (dir: string, mode: 'copy' | 'share') => { setExportMode(mode); setExportDir(dir) }
   const [transfer, setTransfer] = useState<{ busy: boolean; title?: string; message: string } | null>(null)
   const openDownloaded = async (path?: string) => {
     let file = path
@@ -444,7 +454,8 @@ export default function App() {
       if (command === 'tab.show' && st.project && (arg === 'study' || arg === 'paper')) showTab(arg)
       if (command === 'files.toggle' && st.project) workbench.current?.toggleFiles()
       if (command === 'study.open') return void openDownloadedRef.current()
-      if (command === 'study.download') return st.project ? setExportDir(st.project.dir) : setTransfer({ busy: false, message: t('transfer.pick_project') })
+      if (command === 'study.download' || command === 'study.publish')
+        return st.project ? openExport(st.project.dir, command === 'study.publish' ? 'share' : 'copy') : setTransfer({ busy: false, message: t('transfer.pick_project') })
     }
     return () => {
       commandHandler = null
@@ -466,6 +477,7 @@ export default function App() {
         else if (c.command === 'projects') runCommand('project.close')
         else if (c.command === 'closeTab') runCommand('tab.close')
         else if (c.command === 'downloadStudy') runCommand('study.download')
+        else if (c.command === 'publishStudy') runCommand('study.publish')
         else if (c.command === 'openStudy') runCommand('study.open')
       }),
     [],
@@ -537,7 +549,8 @@ export default function App() {
 
   const transferDialogs = (
     <>
-      {exportDir && <ExportStudyDialog dir={exportDir} onClose={() => setExportDir(null)} />}
+      {exportDir && <ExportStudyDialog key={exportDir + exportMode} dir={exportDir} initialMode={exportMode} onClose={() => setExportDir(null)}
+        onAskAgent={project ? (text) => { setPane('agent', true); sendInWorkspace(text, session.busy ? session.enqueue : session.send) } : undefined} />}
       {transfer && <TransferNotice {...transfer} onClose={() => setTransfer(null)} />}
       {syncNotice && <TransferNotice {...syncNotice} onClose={() => setSyncNotice(null)} />}
     </>
@@ -555,7 +568,7 @@ export default function App() {
           account={account}
           onAccount={() => openSettings('account')}
           kernel={kernel}
-          onDownload={setExportDir}
+          onDownload={(dir) => openExport(dir, 'copy')}
           onOpenDownloaded={(path) => void openDownloaded(path)}
         />
         {dialog}
@@ -576,6 +589,7 @@ export default function App() {
         </div>
         <div className="titlebar-actions">
           {sampleProject && <button className="ghost" onClick={startSampleGuide}>Sample guide</button>}
+          <button className="ghost" onClick={() => openExport(project.dir, 'share')} title={t('app.publish_hint')}>{t('app.publish')}</button>
           <button className="ghost" onClick={closeProject} title={t('app.back_hint')}>
             {t('app.projects')}
           </button>
@@ -595,8 +609,9 @@ export default function App() {
       </header>
 
       {sampleProject && showSampleOnboarding && <SampleOnboarding suspended={Boolean(consent || settingsOpen)} key={project.dir + ':' + guideReplay} conversation={{ messages: session.messages, threadId: session.threadId ?? session.id, stopping: session.stopping, busy: session.busy || session.stopping || session.waitingForPermission || session.waitingForQuestion, error: session.error }} agentReady={agentReady} onClose={closeOnboarding} onAction={guideAction} />}
-      <main className="workspace">
-        <section className={`pane agent ${open.agent ? '' : 'folded'}`} aria-label={paneLabel('agent')}>
+      <main className="workspace" ref={workspaceEl}>
+        <section className={`pane agent ${open.agent ? '' : 'folded'}`} aria-label={paneLabel('agent')}
+          style={open.agent ? { flex: `0 0 ${open.program ? clampAgent(agentWidth) : agentWidth}px` } : undefined}>
           {open.agent ? (
             <>
               <PaneHead title={paneLabel('agent')} onFold={() => setPane('agent', false)}>
@@ -625,6 +640,21 @@ export default function App() {
             <Rail label={paneLabel('agent')} onOpen={() => setPane('agent', true)} />
           )}
         </section>
+        {open.agent && open.program && <div className="wb-separator pane-separator" role="separator" tabIndex={0} aria-label={t('app.resize_agent')}
+          aria-orientation="vertical" aria-valuemin={AGENT_MIN} aria-valuenow={clampAgent(agentWidth)}
+          onPointerDown={e => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId) }}
+          onPointerMove={e => {
+            if (!e.currentTarget.hasPointerCapture(e.pointerId) || !workspaceEl.current) return
+            setAgentWidth(clampAgent(e.clientX - workspaceEl.current.getBoundingClientRect().left))
+          }}
+          onPointerUp={e => { e.currentTarget.releasePointerCapture(e.pointerId); saveAgentWidth(clampAgent(agentWidth)); track('pane.agent_resized', { metadata: { width: clampAgent(agentWidth) } }) }}
+          onDoubleClick={() => saveAgentWidth(AGENT_DEFAULT)}
+          onKeyDown={e => {
+            const w = clampAgent(agentWidth)
+            const next = e.key === 'ArrowLeft' ? w - 40 : e.key === 'ArrowRight' ? w + 40 : e.key === 'Home' ? AGENT_MIN : null
+            if (next === null) return
+            e.preventDefault(); saveAgentWidth(clampAgent(next))
+          }} />}
         <section className={`pane program ${open.program ? '' : 'folded'}`} aria-label={paneLabel('program')}>
           {open.program ? (
             <Workbench
@@ -677,6 +707,11 @@ export default function App() {
     </div>
   )
 }
+
+const AGENT_WIDTH_KEY = 'humanstudy.agentWidth'
+const AGENT_DEFAULT = 380
+const AGENT_MIN = 300
+const PROGRAM_MIN = 420
 
 function PaneHead({ title, onFold, children }: { title: string; onFold(): void; children?: ReactNode }) {
   return (
