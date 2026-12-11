@@ -661,7 +661,7 @@ def located_strings(value, path="", safe=lambda segment: True):
     elif isinstance(value, list):
         for position, v in enumerate(value):
             ident = v.get("id") if isinstance(v, dict) else None
-            yield from located_strings(v, join(label(ident, position) if isinstance(ident, str) else str(position)), safe)
+            yield from located_strings(v, join(label(ident, position) if isinstance(ident, str) else "#%d" % position), safe)
 
 
 def program_only_projection(root, program, licensed, policy=None, wording=None, *, keep_binding=False, scope="program-only"):
@@ -739,6 +739,8 @@ def program_only_projection(root, program, licensed, policy=None, wording=None, 
     safe_name = lambda name: not wording.string_hit(name) and not has_private_reference({"path": name})
     for where, value in located_strings(program, safe=safe_name):
         hit = wording.string_hit(value)
+        if hit and not safe_name(where):   # the joined location itself must not spell out source wording
+            where = "(an entry whose location repeats the source)"
         if hit and where not in hits[hit]:
             hits[hit].append(where)
     for kind in ("held", "restricted"):
@@ -747,6 +749,8 @@ def program_only_projection(root, program, licensed, policy=None, wording=None, 
             listed = []
             for where in hits[kind]:   # short enough for one line of the share dialog
                 if len(listed) == 8 or sum(len(w) + 2 for w in listed) + len(where) > 320:
+                    if not listed:
+                        listed.append("(a deeply nested entry)")
                     break
                 listed.append(where)
             shown = ", ".join(listed) + (" and %d more" % (len(hits[kind]) - len(listed)) if len(hits[kind]) > len(listed) else "")
