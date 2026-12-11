@@ -884,6 +884,10 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
         bibliography = bibliography["paper"]
     overview_year = next((f["value"] for n in program.get("nodes", []) if n.get("kind") == "overview"
                           for f in n.get("fields", []) if f.get("id") == "year" and isinstance(f.get("value"), int)), None)
+    # The build skill puts the year in source.venue ("Journal, 12(3), 45-67 (1981)"): the last plausible year there.
+    venue = str(paper.get("venue") or "")
+    venue_years = re.findall(r"\((1[89]\d\d|2[01]\d\d)\)", venue) or re.findall(r"(?<![\d-])(1[89]\d\d|2[01]\d\d)(?![\d-])", venue)
+    venue_year = int(venue_years[-1]) if venue_years else None
     authors = paper.get("authors") or original.get("authors") or bibliography.get("authors") or []
     authors = [authors] if isinstance(authors, str) else authors
     authors = [a if isinstance(a, str) else a.get("name", a.get("full_name", "")) for a in authors]
@@ -891,7 +895,7 @@ def export(root, output, include_paper=False, *, program_only=False, layer=None,
             "paperId": original.get("id") if str(original.get("id", "")).startswith("paper_") else None,
             "sourceAlias": "bench:" + original["id"] if str(original.get("id", "")).startswith("study_") else None,
             "paper": {"title": paper.get("title") or original.get("title") or bibliography.get("title"), "authors": authors,
-                      "firstAuthor": authors[0] if authors else "", "year": paper.get("year") or original.get("year") or bibliography.get("year") or bibliography.get("publication_year") or overview_year,
+                      "firstAuthor": authors[0] if authors else "", "year": paper.get("year") or original.get("year") or bibliography.get("year") or bibliography.get("publication_year") or overview_year or venue_year,
                       "doi": paper.get("doi") or bibliography.get("doi") or next((a[4:] for a in original.get("aliases", []) if a.startswith("doi:")), None)},
             "checks": {"schema": False, "package": None, "simulation": None}}
     licensed = source_licenses(root)

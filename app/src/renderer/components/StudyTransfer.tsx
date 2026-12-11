@@ -65,7 +65,7 @@ export function publishBlock(chosen: ShareLayerState, experiment: boolean): stri
 
 /** Missing paper title / first author / year: the agent can add them, so offer to hand it over. */
 const PAPER_META = /paper title, first author and (publication )?year|论文标题、第一作者和年份/i
-export const PAPER_META_PROMPT = 'Publishing needs the paper\'s title, first author and publication year. Take them from the paper in this project and write them into program.json under "source" (title, authors as a list, year as a number, and doi if the paper prints one). Do not guess: if the paper is not in the project, ask me. Tell me when it is ready to publish again.'
+export const PAPER_META_PROMPT = 'Publishing needs the paper\'s title, first author and publication year. Take them from the paper in this project and put them in program.json "source": "title" as printed, "authors" as one string ("First Author, Second Author, …"), "venue" ending with the year in parentheses, e.g. "Journal, 12(3), 45-67 (1981)", and "doi" only if the paper prints one. Keep the other source fields as they are. Do not guess: if the paper is not in the project, ask me. Tell me when it is ready to publish again.'
 export function needsPaperMeta(text: string | undefined | null): boolean { return Boolean(text && PAPER_META.test(text)) }
 function PaperMetaFix({ text, onAskAgent }: { text: string | undefined | null; onAskAgent?(text: string): void }) {
   if (!onAskAgent || !needsPaperMeta(text)) return null
