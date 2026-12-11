@@ -245,11 +245,11 @@ test('paired export projects hosted sources and binds both documents to the froz
   assert.equal(JSON.parse(strFromU8(cc0Files['program.json'])).extensions.communityExport.sources[0].licenseUrl,
    'https://creativecommons.org/publicdomain/zero/1.0/')
   write('program.json',JSON.stringify({...localProgram,notes:restricted}))
-  assert.match(standalone('restricted-copy').stderr,/Restricted source wording appears in program[.]json/)
+  assert.match(standalone('restricted-copy').stderr,/Restricted source wording appears in program[.]json at notes[.] Keep the material/)
   const held='Go forward.'
   write('protocol.json',JSON.stringify({...protocol,distribution:{held:{h1:{text_sha256:hash(held)}}}}))
   write('program.json',JSON.stringify({...localProgram,notes:held}))
-  assert.match(standalone('held-copy').stderr,/Held source wording appears in program[.]json/)
+  assert.match(standalone('held-copy').stderr,/Held source wording appears in program[.]json at notes[.] Keep the material/)
   write('program.json',JSON.stringify(localProgram))
   write('study.json',JSON.stringify({...study,title:'Unrelated study'}))
   assert.match(standalone('missing-identity').stderr,/Add the paper title, first author and publication year/)

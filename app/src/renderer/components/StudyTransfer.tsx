@@ -63,13 +63,26 @@ export function publishBlock(chosen: ShareLayerState, experiment: boolean): stri
   return ''
 }
 
-/** Missing paper title / first author / year: the agent can add them, so offer to hand it over. */
+/** Stops the agent can fix: missing paper title / first author / year, and source wording copied into program.json
+ *  outside the fields the exporter withholds by itself (the exporter names where). The button hands it over. */
 const PAPER_META = /paper title, first author and (publication )?year|论文标题、第一作者和年份/i
+const COPIED_WORDING = /(Restricted|Held) source wording appears in program\.json(?: at (.+?))?\. Keep the material/
 export const PAPER_META_PROMPT = 'Publishing needs the paper\'s title, first author and publication year. Take them from the paper in this project and put them in program.json "source": "title" as printed, "authors" as one string ("First Author, Second Author, …"), "venue" ending with the year in parentheses, e.g. "Journal, 12(3), 45-67 (1981)", and "doi" only if the paper prints one. Keep the other source fields as they are. Do not guess: if the paper is not in the project, ask me. Tell me when it is ready to publish again.'
-export function needsPaperMeta(text: string | undefined | null): boolean { return Boolean(text && PAPER_META.test(text)) }
+export function copiedWordingPrompt(where: string | undefined): string {
+  return 'Publishing stopped: program.json repeats wording from a source that cannot be redistributed' + (where ? ` (at ${where.trim()}; "#n" is the n-th entry counted from 0, "(key)" means the key itself)` : '') +
+    '. Rewrite those strings in your own words, or shorten them, so they no longer repeat any phrase or sentence of the source; keep their meaning, the evidence links and the rest of program.json unchanged. If the copied text is an id or a key, rename it and update every reference to it. Fields marked "Get from source" are already handled: leave them. Do not move the wording to another field. If the list ends with "and N more", the next publish attempt lists the rest. Tell me when it is ready to publish again.'
+}
+export function agentFix(text: string | undefined | null): { label: string; prompt: string } | null {
+  if (!text) return null
+  const copied = COPIED_WORDING.exec(text)
+  if (copied) return { label: t('share.fix_wording'), prompt: copiedWordingPrompt(copied[2]) }
+  if (PAPER_META.test(text)) return { label: t('share.fix_paper'), prompt: PAPER_META_PROMPT }
+  return null
+}
 function PaperMetaFix({ text, onAskAgent }: { text: string | undefined | null; onAskAgent?(text: string): void }) {
-  if (!onAskAgent || !needsPaperMeta(text)) return null
-  return <p><button className="primary" onClick={() => onAskAgent(PAPER_META_PROMPT)}>{t('share.fix_paper')}</button></p>
+  const fix = onAskAgent ? agentFix(text) : null
+  if (!fix || !onAskAgent) return null
+  return <p><button className="primary" onClick={() => onAskAgent(fix.prompt)}>{fix.label}</button></p>
 }
 
 const NAME_KEY = 'humanstudy.publish.name'
