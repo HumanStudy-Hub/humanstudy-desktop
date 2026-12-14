@@ -284,28 +284,33 @@ RENDER_MAX_BYTES = 700_000  # the hosted gateway refuses a picture over 1,000,00
 
 
 def _save_page(page, target: str, dpi: int) -> None:
-    """Render one page small enough for the gateway, written atomically (never through an existing link)."""
+    """Render one page small enough for the gateway, written atomically (never through an existing link).
+    Shrinks the page, then tries greyscale; refuses a page that still does not fit."""
     import tempfile
 
-    scale = dpi / 72
+    scale, grey = dpi / 72, False
     while True:
         image = page.render(scale=scale).to_pil()
+        if grey:
+            image = image.convert("L")
         fd, tmp = tempfile.mkstemp(suffix=".png", dir=os.path.dirname(target) or ".")
         try:
             with os.fdopen(fd, "wb") as f:
                 image.save(f, format="PNG", optimize=True)
-            if os.path.getsize(tmp) <= RENDER_MAX_BYTES or scale <= 1.0:
-                if os.path.getsize(tmp) > RENDER_MAX_BYTES:  # a dense scanned page even at 72 dpi: greyscale
-                    with open(tmp, "wb") as f:
-                        image.convert("L").save(f, format="PNG", optimize=True)
+            if os.path.getsize(tmp) <= RENDER_MAX_BYTES:
+                os.chmod(tmp, 0o644)
                 os.replace(tmp, target)
                 return
-        except BaseException:
+        finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
-            raise
-        os.unlink(tmp)
-        scale = max(1.0, scale * 0.8)
+        if scale > 0.75:
+            scale = max(0.75, scale * 0.8)
+        elif not grey:
+            grey = True
+        else:
+            raise ToolError("Error: a page is too large to send as a picture even when shrunk; read its text with "
+                            "hs-pdf pages, and say which parts could not be checked against the page")
 
 
 def render(rest: list[str]) -> int:
@@ -357,9 +362,6 @@ def render(rest: list[str]) -> int:
         for p in pages:
             target = os.path.join(out, f"{stem}-page-{p:03d}.png")
             _save_page(doc[p - 1], target, dpi)
-            if os.path.getsize(target) > RENDER_MAX_BYTES:
-                sys.stderr.write(f"hs-pdf: page {p} is still large ({os.path.getsize(target)} bytes); "
-                                 "the model may refuse it. Read its text with hs-pdf pages instead.\n")
             _write(f"page {p}: {target}\n", "-")
     finally:
         doc.close()

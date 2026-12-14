@@ -37,6 +37,10 @@ test('automatic hosted Builds use the account model list and retain allowed resu
   const transport = await startRequestTransport({ project: root, upstream: base + '/v1', key: 'offline-hosted-fixture' })
   t.after(() => transport.close())
   const kernel = new OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: haiku })
+  // Selecting a hosted model is the developer path; a researcher is refused (asserted at the end).
+  const devKeys = process.env.HUMANSTUDY_DEV_KEYS
+  process.env.HUMANSTUDY_DEV_KEYS = '1'
+  t.after(() => { if (devKeys === undefined) delete process.env.HUMANSTUDY_DEV_KEYS; else process.env.HUMANSTUDY_DEV_KEYS = devKeys })
   t.after(() => kernel.dispose())
   kernel.serverFor = async () => ({ dir: root, base, transport, exited: false })
   const prompts = []
@@ -95,4 +99,7 @@ test('automatic hosted Builds use the account model list and retain allowed resu
   response.end(JSON.stringify({ data: [{ id: haiku }, { id: sonnet }] }))
   await stale
   assert.equal(prompts.length, 4, 'a selection change during account lookup never sends a stale model')
+  delete process.env.HUMANSTUDY_DEV_KEYS
+  await assert.rejects(select(haiku), /model is fixed/, 'a researcher cannot choose a hosted model')
+  await assert.rejects(kernel.native(changed, { operation: 'select', input: { variant: 'low' } }), /model is fixed/)
 })

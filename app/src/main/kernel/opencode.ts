@@ -77,9 +77,10 @@ export const BUILD_MODEL = 'anthropic/claude-sonnet-5.5'
  *  (packages/opencode/src/config/humanstudy.ts in HumanStudy-Hub/opencode). Any other hosted model
  *  the server offers is declared in the inline config. */
 const BAKED_HOSTED_MODELS = ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash']
-/** Hosted models that cannot see images: participants only, never the assistant (it reads rendered paper pages). */
-const TEXT_ONLY_MODELS = ['deepseek/deepseek-v4.1-flash']
-const agentCapable = (id: string): boolean => !TEXT_ONLY_MODELS.includes(id) && !id.startsWith('deepseek/')
+/** Hosted models known to see images: the assistant reads rendered paper pages, so only these are offered. */
+const imageCapable = (id: string): boolean => /^anthropic\/claude-/.test(id)
+/** Hosted models known not to see images: participants only. A configured model of this kind is replaced. */
+const textOnly = (id: string): boolean => id.startsWith('deepseek/')
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -220,7 +221,7 @@ export class OpencodeKernel implements Kernel {
     this.provider = opts.provider ?? process.env.HUMANSTUDY_PROVIDER ?? DEFAULT_PROVIDER
     this.model = opts.model ?? process.env.HUMANSTUDY_MODEL ?? DEFAULT_MODEL
     // A saved text-only choice from an older version would leave the assistant unable to read page images.
-    if (this.provider === HOSTED_PROVIDER && !agentCapable(this.model)) this.model = DEFAULT_MODEL
+    if (this.provider === HOSTED_PROVIDER && textOnly(this.model)) this.model = DEFAULT_MODEL
     let offers: unknown
     try { offers = JSON.parse(process.env.HUMANSTUDY_HOSTED_MODELS ?? '[]') } catch { /* use known models */ }
     this.hostedModels = [...new Set([this.model, BUILD_MODEL,
@@ -778,7 +779,8 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
 
   /** The hosted models the assistant may use: registered in the config and able to see images. */
   private agentModels(): string[] {
-    return this.hostedModels.filter(agentCapable)
+    // The configured model stays usable (a test fixture or a model the server added); the others must be known to see images.
+    return this.hostedModels.filter((id, i) => !textOnly(id) && (i === 0 || imageCapable(id)))
   }
 
   private permissionMode(): 'ask' | 'project' {
@@ -840,7 +842,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
           // Declared here as well: the baked definitions are absent when the key travels through the relay, and
           // a model without a declared image input cannot see rendered pages. No PDF: the gateway takes text and
           // images only, so opencode refuses a PDF locally instead of sending a request the gateway rejects.
-          ...(agentCapable(id) ? { attachment: true, modalities: { input: ['text', 'image'], output: ['text'] } } : {}),
+          ...(imageCapable(id) ? { attachment: true, modalities: { input: ['text', 'image'], output: ['text'] } } : {}),
           variants: { 'humanstudy-recovery': { reasoningEffort: 'low' } },
         }])) } }
     }

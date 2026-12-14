@@ -162,12 +162,12 @@ export function useNativeControls(session: Session, onSettings: () => void, devM
     { name: 'settings', label: 'Settings', description: 'Open application settings.', client: true },
     { name: 'parent', label: 'Parent conversation', description: 'Return to the parent conversation.', client: true },
     { name: 'children', label: 'Conversation branches', description: 'Inspect child sessions.', client: true },
-    {
+    ...(devModels ? [{
       name: 'variant',
       label: 'Model variant',
       description: 'Choose a reasoning variant with /variant name.',
       client: true,
-    },
+    }] : []),
     ...(catalog?.commands ?? [])
       .filter((c) => !UI_COMMANDS.some((x) => x.name === c.name))
       .map((c) => ({ name: c.name, label: c.name, description: c.description ?? 'OpenCode project command' })),

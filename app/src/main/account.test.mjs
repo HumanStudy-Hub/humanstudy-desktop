@@ -279,12 +279,12 @@ assert.equal(oc.toolDetail('bash', 'List files', { command: 'ls -la', descriptio
 assert.equal(oc.toolDetail('bash', '', {}), '')
 assert.equal(oc.toolDetail('read', '', { filePath: '/a/b.md' }), '/a/b.md')
 // A hosted model the fork does not know is declared; no key ever appears in the config.
-const k2 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'mistralai/mistral-large' })
+const k2 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'anthropic/claude-haiku-6' })
 content = JSON.parse(k2.configContent())
-assert.deepEqual(Object.keys(content.provider.humanstudy.models), ['mistralai/mistral-large','anthropic/claude-sonnet-5.5'])
+assert.deepEqual(Object.keys(content.provider.humanstudy.models), ['anthropic/claude-haiku-6','anthropic/claude-sonnet-5.5'])
 // Researchers do not choose models: only the hosted provider, only models that can read page images.
 assert.deepEqual(content.enabled_providers, ['humanstudy'])
-assert.deepEqual(content.provider.humanstudy.whitelist, ['mistralai/mistral-large','anthropic/claude-sonnet-5.5'])
+assert.deepEqual(content.provider.humanstudy.whitelist, ['anthropic/claude-haiku-6','anthropic/claude-sonnet-5.5'])
 // Image input is declared inline too: the relay path runs without the fork's baked model definitions.
 for (const m of Object.values(content.provider.humanstudy.models)) assert.deepEqual(m.modalities, { input: ['text', 'image'], output: ['text'] })
 await k2.dispose()
@@ -294,8 +294,10 @@ content = JSON.parse(k3.configContent())
 assert.equal(content.model, 'humanstudy/anthropic/claude-haiku-5.5')
 assert.ok(!content.provider.humanstudy.whitelist.some(id => id.startsWith('deepseek/')))
 await k3.dispose()
+// Only models known to see images are offered besides the configured one; a server-added text model is not.
 const k4 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'mistralai/mistral-large' })
 content = JSON.parse(k4.configContent())
+assert.equal(content.provider.humanstudy.models['mistralai/mistral-large'].modalities, undefined)
 assert.ok(!JSON.stringify(content).includes('apiKey'))
 await k4.dispose()
 
