@@ -638,6 +638,7 @@ export default function App() {
               </PaneHead>
               <Chat
                 ref={chat}
+                devModels={devKeys}
                 session={{ ...session, send: text => sendInWorkspace(text, session.send), enqueue: text => sendInWorkspace(text, session.enqueue), interruptAndSend: text => sendInWorkspace(text, session.interruptAndSend) }}
                 selected={selectedItems}
                 onClearSelection={() => setSelected([])}

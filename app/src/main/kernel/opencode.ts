@@ -77,6 +77,10 @@ export const BUILD_MODEL = 'anthropic/claude-sonnet-5.5'
  *  (packages/opencode/src/config/humanstudy.ts in HumanStudy-Hub/opencode). Any other hosted model
  *  the server offers is declared in the inline config. */
 const BAKED_HOSTED_MODELS = ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash']
+/** Hosted models known to see images: the assistant reads rendered paper pages, so only these are offered. */
+const imageCapable = (id: string): boolean => /^anthropic\/claude-/.test(id)
+/** Hosted models known not to see images: participants only. A configured model of this kind is replaced. */
+const textOnly = (id: string): boolean => id.startsWith('deepseek/')
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -216,6 +220,8 @@ export class OpencodeKernel implements Kernel {
     // An empty provider means "do not force a model" (no hosted access and no dev key).
     this.provider = opts.provider ?? process.env.HUMANSTUDY_PROVIDER ?? DEFAULT_PROVIDER
     this.model = opts.model ?? process.env.HUMANSTUDY_MODEL ?? DEFAULT_MODEL
+    // A saved text-only choice from an older version would leave the assistant unable to read page images.
+    if (this.provider === HOSTED_PROVIDER && process.env.HUMANSTUDY_DEV_KEYS !== '1' && !imageCapable(this.model)) this.model = DEFAULT_MODEL
     let offers: unknown
     try { offers = JSON.parse(process.env.HUMANSTUDY_HOSTED_MODELS ?? '[]') } catch { /* use known models */ }
     this.hostedModels = [...new Set([this.model, BUILD_MODEL,
@@ -376,7 +382,7 @@ export class OpencodeKernel implements Kernel {
 
   private hostedBuildModel(allowed: string[], explicit?: string): { providerID: string; modelID: string } {
     if (explicit && !allowed.includes(explicit)) throw new Error('This account cannot use the selected hosted model. Choose an available model and retry the Build.')
-    const modelID = explicit ?? [BUILD_MODEL, ...this.hostedModels, ...BAKED_HOSTED_MODELS].find(model => allowed.includes(model))
+    const modelID = explicit ?? [BUILD_MODEL, ...this.agentModels()].find(model => allowed.includes(model))
     if (!modelID) throw new Error('No hosted Build model is available for this account. Check your hosted allowance and try again.')
     return { providerID: HOSTED_PROVIDER, modelID }
   }
@@ -438,6 +444,9 @@ export class OpencodeKernel implements Kernel {
     if (NATIVE_SESSION_MUTATIONS.has(request.operation) && s.inFlight) throw Error('Stop the current response before changing this session.')
     if (request.operation === 'select') {
       const input = request.input ?? {}, next: NativeSelection = { ...s.selection }
+      // Researchers do not choose models or variants on the hosted provider; the developer path may.
+      if (this.provider === HOSTED_PROVIDER && process.env.HUMANSTUDY_DEV_KEYS !== '1' && ('model' in input || 'variant' in input))
+        throw Error('The assistant model is fixed in HumanStudy Hub.')
       if ('agent' in input) {
         const agents = await (await this.request(s.server, 'GET', '/agent')).json() as Array<{name:string;hidden?:boolean;mode?:string}>
         if (typeof input.agent !== 'string' || !agents.some(a => a.name === input.agent && !a.hidden && a.mode!=='subagent')) throw Error('Unknown agent.')
@@ -768,6 +777,13 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     }).finally(() => this.autoReplies.delete(perm.id))
   }
 
+  /** The hosted models the assistant may use: registered in the config and able to see images. */
+  private agentModels(): string[] {
+    // Only models known to see images; the developer path also keeps its configured model (e.g. a test fixture).
+    const dev = process.env.HUMANSTUDY_DEV_KEYS === '1'
+    return this.hostedModels.filter((id, i) => imageCapable(id) || (dev && i === 0 && !textOnly(id)))
+  }
+
   private permissionMode(): 'ask' | 'project' {
     return this.permission
   }
@@ -818,9 +834,16 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       permission: { edit: 'ask', bash: BASH_PERMISSION, external_directory: 'ask' },
     }
     if (this.provider === HOSTED_PROVIDER) {
+      // Researchers do not choose models: only the HumanStudy provider, and only models that can see images.
+      cfg.enabled_providers = [HOSTED_PROVIDER]
       cfg.provider = { [HOSTED_PROVIDER]: { ...(transport ? { options: { baseURL: transport.baseURL, apiKey: transport.token } } : {}),
+        whitelist: this.agentModels(),
         models: Object.fromEntries(this.hostedModels.map(id => [id, {
           ...(!BAKED_HOSTED_MODELS.includes(id) ? { name: id, tool_call: true } : {}),
+          // Declared here as well: the baked definitions are absent when the key travels through the relay, and
+          // a model without a declared image input cannot see rendered pages. No PDF: the gateway takes text and
+          // images only, so opencode refuses a PDF locally instead of sending a request the gateway rejects.
+          ...(imageCapable(id) ? { attachment: true, modalities: { input: ['text', 'image'], output: ['text'] } } : {}),
           variants: { 'humanstudy-recovery': { reasoningEffort: 'low' } },
         }])) } }
     }

@@ -38,7 +38,9 @@ function sanitize(raw: Partial<Settings>, base: Settings): Settings {
   if (raw.theme === 'light' || raw.theme === 'dark' || raw.theme === 'system') s.theme = raw.theme
   if (raw.busyEnter === 'queue' || raw.busyEnter === 'interrupt') s.busyEnter = raw.busyEnter
   if (typeof raw.notifications === 'boolean') s.notifications = raw.notifications
-  if (typeof raw.model === 'string' && raw.model.trim()) s.model = raw.model.trim()
+  // The assistant's model is fixed for researchers (it must read page images; the hosted gateway decides
+  // the rest). Only the developer path (own keys) may pick another one.
+  if (process.env.HUMANSTUDY_DEV_KEYS === '1' && typeof raw.model === 'string' && raw.model.trim()) s.model = raw.model.trim()
   if (typeof raw.projectsRoot === 'string' && raw.projectsRoot.trim()) {
     const root = resolve(expandHome(raw.projectsRoot.trim()))
     // The first default collided with other folders; never keep it.

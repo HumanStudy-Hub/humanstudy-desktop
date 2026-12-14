@@ -4,7 +4,8 @@ import type { NativeCatalog, NativeRequest } from '../../shared/native'
 import { parseSlash, UI_COMMANDS, type UiCommand } from '../native-commands'
 import { copyText } from './Markdown'
 import { NativePanel, type NativeView } from './NativePanel'
-export function useNativeControls(session: Session, onSettings: () => void) {
+import { t } from '../i18n'
+export function useNativeControls(session: Session, onSettings: () => void, devModels = false) {
   const current = useRef(session)
   current.current = session
   const [catalog, setCatalog] = useState<NativeCatalog | null>(null),
@@ -91,6 +92,7 @@ export function useNativeControls(session: Session, onSettings: () => void) {
         reload()
         return true
       }
+      if ((name === 'models' || name === 'variant') && !devModels) throw Error(t('chat.model_fixed'))
       if (name === 'models' && args) {
         const split = args.indexOf('/')
         if (split < 1) throw Error('Use /models provider/model.')
@@ -160,14 +162,14 @@ export function useNativeControls(session: Session, onSettings: () => void) {
     { name: 'settings', label: 'Settings', description: 'Open application settings.', client: true },
     { name: 'parent', label: 'Parent conversation', description: 'Return to the parent conversation.', client: true },
     { name: 'children', label: 'Conversation branches', description: 'Inspect child sessions.', client: true },
-    {
+    ...(devModels ? [{
       name: 'variant',
       label: 'Model variant',
       description: 'Choose a reasoning variant with /variant name.',
       client: true,
-    },
+    }] : []),
     ...(catalog?.commands ?? [])
-      .filter((c) => !UI_COMMANDS.some((x) => x.name === c.name))
+      .filter((c) => !UI_COMMANDS.some((x) => x.name === c.name) && (devModels || !['models', 'model', 'variant'].includes(c.name)))
       .map((c) => ({ name: c.name, label: c.name, description: c.description ?? 'OpenCode project command' })),
   ]
   return {

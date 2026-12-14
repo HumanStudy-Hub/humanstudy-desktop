@@ -279,10 +279,31 @@ assert.equal(oc.toolDetail('bash', 'List files', { command: 'ls -la', descriptio
 assert.equal(oc.toolDetail('bash', '', {}), '')
 assert.equal(oc.toolDetail('read', '', { filePath: '/a/b.md' }), '/a/b.md')
 // A hosted model the fork does not know is declared; no key ever appears in the config.
-const k2 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'deepseek/deepseek-chat' })
+const k2 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'anthropic/claude-haiku-6' })
 content = JSON.parse(k2.configContent())
-assert.deepEqual(Object.keys(content.provider.humanstudy.models), ['deepseek/deepseek-chat','anthropic/claude-sonnet-5.5'])
-assert.ok(!JSON.stringify(content).includes('apiKey'))
+assert.deepEqual(Object.keys(content.provider.humanstudy.models), ['anthropic/claude-haiku-6','anthropic/claude-sonnet-5.5'])
+// Researchers do not choose models: only the hosted provider, only models that can read page images.
+assert.deepEqual(content.enabled_providers, ['humanstudy'])
+assert.deepEqual(content.provider.humanstudy.whitelist, ['anthropic/claude-haiku-6','anthropic/claude-sonnet-5.5'])
+// Image input is declared inline too: the relay path runs without the fork's baked model definitions.
+for (const m of Object.values(content.provider.humanstudy.models)) assert.deepEqual(m.modalities, { input: ['text', 'image'], output: ['text'] })
 await k2.dispose()
+// A text-only model saved by an older version never becomes the assistant's model.
+const k3 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'deepseek/deepseek-v4.1-flash' })
+content = JSON.parse(k3.configContent())
+assert.equal(content.model, 'humanstudy/anthropic/claude-haiku-5.5')
+assert.ok(!content.provider.humanstudy.whitelist.some(id => id.startsWith('deepseek/')))
+await k3.dispose()
+// A configured model not known to see images is replaced for researchers; the developer path keeps it, undeclared.
+const k5 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'mistralai/mistral-large' })
+assert.equal(JSON.parse(k5.configContent()).model, 'humanstudy/anthropic/claude-haiku-5.5')
+await k5.dispose()
+process.env.HUMANSTUDY_DEV_KEYS = '1'
+const k4 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'mistralai/mistral-large' })
+delete process.env.HUMANSTUDY_DEV_KEYS
+content = JSON.parse(k4.configContent())
+assert.equal(content.provider.humanstudy.models['mistralai/mistral-large'].modalities, undefined)
+assert.ok(!JSON.stringify(content).includes('apiKey'))
+await k4.dispose()
 
 console.log(`account ok: ${calls.length} stubbed requests`)

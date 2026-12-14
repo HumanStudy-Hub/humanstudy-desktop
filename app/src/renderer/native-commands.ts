@@ -139,12 +139,6 @@ export const UI_COMMANDS: UiCommand[] = [
     description: 'Use an agent supplied by OpenCode or this project.',
     operation: 'agents',
   },
-  {
-    name: 'models',
-    label: 'Choose model / variant',
-    description: 'Choose from connected native providers.',
-    operation: 'models',
-  },
   { name: 'skills', label: 'Skills', description: 'Inspect skills discovered from the project.', operation: 'skills' },
   {
     name: 'commands',

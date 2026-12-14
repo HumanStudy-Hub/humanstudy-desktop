@@ -217,6 +217,7 @@ function Models({
     <section>
       <h2>{t('settings.models')}</h2>
       <p className="muted settings-lead">{t('settings.models_lead')}</p>
+      {!devKeys ? <p>{t('settings.model_fixed', { model: MODELS.find(([id]) => id === settings.model)?.[1] ?? settings.model })}</p> : <>
       <h3>{t('settings.default_model')}</h3>
       <div className="model-list" role="radiogroup" aria-label={t('settings.default_model')}>
         {list.map(([id, name, hint]) => (
@@ -229,7 +230,8 @@ function Models({
           </label>
         ))}
       </div>
-      {devKeys && <DevKeys settings={settings} onChange={onChange} />}
+      <DevKeys settings={settings} onChange={onChange} />
+      </>}
     </section>
   )
 }
