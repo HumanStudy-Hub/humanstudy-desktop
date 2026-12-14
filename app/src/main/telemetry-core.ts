@@ -496,8 +496,16 @@ export function archiveMayBeCollected(o: { rel: string; resolved: string | null;
     if (same && (e.private === true || licence === 'researcher-supplied')) return false
     if (typeof e.path === 'string' && normRel(e.path) === real) last = e
   }
-  const inSources = [...mine].some((p) => p !== null && p.startsWith('sources/') && !p.startsWith('sources/open/') && p !== 'sources/source.json')
-  if (inSources && !(last && typeof last.license === 'string' && OPEN_LICENCE.test(last.license))) return false
+  // Which files need a licence: check_materials.py works on the path as on disk ('sources/' and 'sources/open/'
+  // compared case-insensitively there, only the exact 'sources/SOURCE.json' exempt).
+  const inSources = [real, rel].some((p) => {
+    const n = normRel(p), low = n.toLowerCase()
+    return low.startsWith('sources/') && !low.startsWith('sources/open/') && n !== 'sources/SOURCE.json'
+  })
+  // A record for an earlier file at that path (its sha256 differs) grants nothing (sources.py flags it as changed).
+  const recordSha = last && typeof (last as { sha256?: unknown }).sha256 === 'string' ? ((last as { sha256: string }).sha256).toLowerCase() : undefined
+  const current = recordSha === undefined || (o.sha256 !== undefined && recordSha === o.sha256)
+  if (inSources && !(last && typeof last.license === 'string' && OPEN_LICENCE.test(last.license) && current)) return false
   return true
 }
 

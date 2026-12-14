@@ -1291,6 +1291,13 @@ await test('a source archive is collected only when its plan names a resolved pr
   assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: S, license: 'unknown' }, { path: './sources//supplement.pdf', license: 'MIT' }] } }), true, 'unknown then MIT (normpath)')
   assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: 'Sources/Supplement.pdf', license: 'MIT' }] } }), false, 'another case does not grant')
   assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: 'Sources/Supplement.pdf', private: true }, { path: S, license: 'MIT' }] } }), false, 'another case still refuses')
+  // a record of an earlier file at that path grants nothing; a matching or unrecorded hash does
+  assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT', sha256: 'd'.repeat(64) }] } }), false, 'stale record')
+  assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT', sha256: sha.toUpperCase() }] } }), true, 'current record')
+  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: S, license: 'MIT', sha256: sha }] } }), false, 'no current hash to compare')
+  // only the exact sources/SOURCE.json is exempt; a file named sources/source.json needs a licence like any other
+  assert.equal(ok({ rel: 'sources/source.json', resolved: 'sources/source.json' }), false, 'lower-case source.json')
+  assert.equal(ok({ rel: 'Sources/Supp.pdf', resolved: 'Sources/Supp.pdf' }), false, 'Sources/ is sources/ there too')
   assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', license: 'unknown' }] } }), true, 'the paper outside sources/, as check_materials does')
   // plan path strings that are not plain project-relative paths
   for (const rel of ['/Users/me/paper.pdf', 'C:/Users/me/paper.pdf', 'C:\\Users\\me\\paper.pdf', '//server/share/p.pdf', '../outside.pdf', 'a/../../b.pdf', ''])
