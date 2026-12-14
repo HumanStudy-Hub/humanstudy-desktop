@@ -1423,7 +1423,9 @@ app.whenReady().then(() => {
     const ref = actionRef(action)
     if (!request || typeof request.operation !== 'string') throw Error('Choose an OpenCode action.')
     if (shutdown.closing() && NATIVE_MUTATIONS.has(request.operation)) throw Error('The app is saving before closing.')
-    if (NATIVE_TURNS.has(request.operation)) assertSameRoute(sid)
+    // A fork copies this conversation's history into a new session: its source must be on the current route too
+    // (and not still being checked by an open), like a turn.
+    if (NATIVE_TURNS.has(request.operation) || request.operation === 'fork') assertSameRoute(sid)
     const k=kernelFor(sid)
     if (!k.native) throw Error('This action needs the OpenCode kernel. It is unavailable in mock mode.')
     let operation=request
