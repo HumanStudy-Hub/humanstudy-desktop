@@ -22,11 +22,12 @@ test('arm list: labels, reason fallbacks, bounded with a count of the rest', asy
       { id: 'c', runnable: false, not_runnable_reason: 'by not_runnable_reason' },
       { id: 'a', label: 'duplicate id ignored' },
       ...Array.from({ length: 62 }, (_, i) => ({ id: 'r' + i, label: 'Run ' + i })),
+      { id: 'late', label: 'Late blocked', runnable: false, why: 'x' },
     ]
     writeFileSync(join(out, 'protocol.json'), JSON.stringify({ arms }))
-    const { arms: list, more } = await protocolArmList(out)
+    const { arms: list, runnableMore, blockedMore } = await protocolArmList(out)
     assert.equal(list.length, 60)
-    assert.equal(more, 5, 'the rest is counted, never dropped silently')
+    assert.deepEqual([runnableMore, blockedMore], [5, 1], 'the rest is counted by kind, never dropped silently')
     assert.deepEqual(list.slice(0, 3).map((a) => [a.label, a.runnable, a.why]), [
       ['Study 1: story A', false, 'Missing from the source: story A wording'], ['Study 1: story B', false, 'by reason'], ['c', false, 'by not_runnable_reason']])
     assert.equal(list[3].why, undefined, 'a runnable group has no reason')
@@ -39,11 +40,15 @@ import sys, json; sys.path.insert(0, ${JSON.stringify(join(here, '../../../pack/
 eff = lambda i, **k: {"id": i, "label": k.pop("label", i), "contrast": {"treatment": "t", "reference": "r"}, **k}
 protocol = {"id": "p", "meta": {"title": "T"}, "analysis": {"effects": [
   eff("flag", suspect=True, reported={"value": 0.2, "metric": "risk_difference"}),
+  eff("incons", suspect="printed values implausible: duplicated column", reported={"value": 0.2, "metric": "risk_difference"}),
+  eff("unres", direction_unresolved=True, reported={"value": 0.2, "metric": "risk_difference"}),
+  eff("noai", reported={"value": 0.2, "metric": "risk_difference"}),
+  eff("nometric", reported={"value": 0.2}),
   eff("uns", reported={"value": 0.3, "metric": "phi"}),
   eff("nohum"), eff("noclaim", direction_claimed=False, reported={"value": 0.2, "metric": "risk_difference"}),
   eff("esc", label="<script>x</script>", reported={"value": 0.2, "metric": "risk_difference"})]}}
 blk = lambda i, m="risk_difference": {"effectId": i, "status": "computed", "value": 0.1, "metric": m, "cells": {}}
-effects = {"pooled": [blk("flag"), blk("uns", "phi"), blk("nohum"), blk("noclaim"), blk("esc")]}
+effects = {"pooled": [blk("flag"), blk("incons"), blk("unres"), blk("nometric"), blk("uns", "phi"), blk("nohum"), blk("noclaim"), blk("esc")]}
 table = P.rows(protocol, effects)
 run = {"evaluation": {"plan": {"official": False}, "rewards": {
   "loglik-v0": {"value": None, "not_computable": 1, "reasons": {"needs individual human data (Kind B, §8.4); not available in this sandbox": 1}},
@@ -53,7 +58,15 @@ print(json.dumps({"en": P.page(protocol, run, table, None), "zh": P.page(protoco
   assert.equal(r.status, 0, r.stderr)
   const { en, zh } = JSON.parse(r.stdout)
   const front = en.split('data-hs-control="technical-details"')[0]
-  assert.match(front, /flag: not compared, because the paper(?:'|&#x27;)s direction for it is marked as uncertain in the study\./)
+  assert.match(front, /flag: not compared; flagged by the checks \(see Technical details\)\./)
+  assert.match(front, /unres: not compared; flagged by the checks/)
+  assert.match(front, /incons: not compared, because the paper(?:'|&#x27;)s printed numbers for this effect look inconsistent\./)
+  assert.match(front, /noai: not compared; the AI result is not available \(see Technical details\)\./)
+  assert.match(front, /nometric: not compared \(see Technical details\)\./, 'an unstated metric is not called "different"')
+  assert.ok(!/uncertain/.test(front))
+  assert.match(front, /not available \(see Technical details\)/, 'table: a missing AI result is neutral')
+  assert.match(front, /not compared \(the paper prints no comparable number\)/, 'table: a missing human number says so')
+  assert.equal((front.match(/measured differently/g) || []).length, 0)
   assert.match(front, /uns: not compared in direction, because this measure has no direction\./)
   assert.ok(!/measure it differently/.test(front), 'matching unsigned metrics are not "measured differently"')
   assert.match(front, /nohum: not compared, because the paper prints no comparable number\./)
@@ -64,6 +77,20 @@ print(json.dumps({"en": P.page(protocol, run, table, None), "zh": P.page(protoco
   assert.match(en, /completed the study and were not excluded by its rules/)
   assert.ok(!/— of —|undefined of/.test(en), 'no score line without a scored count')
   assert.match(zh, /本次运行的发现/)
-  assert.match(zh, /研究中把论文给出的方向标为不确定/)
+  assert.match(zh, /被检查标记（见技术细节）/)
+  assert.match(zh, /论文为这项结果印出的数字看起来不一致/)
   assert.match(zh, /这里没有原研究中每个人的回答/)
+})
+
+test('material gaps: the build gap labels, or material words in en/zh; never model or allowance problems', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'gap-'))
+  try {
+    await build({ entryPoints: [join(here, '../shared/material-gap.ts')], bundle: true, platform: 'node', format: 'esm', outfile: join(out, 'g.mjs'), logLevel: 'error' })
+    const { isMaterialGap } = await import(pathToFileURL(join(out, 'g.mjs')).href)
+    for (const yes of ['Original story wording is missing (source_unavailable).', 'not_reported', 'The questionnaire is in the supplement',
+      'Prompt and story wording for the LLM condition are missing', '论文中没有原文', '缺少问卷材料'])
+      assert.equal(isMaterialGap(yes), true, yes)
+    for (const no of ['The model is unavailable', 'Hosted allowance exhausted', 'runtime not installed', '模型不可用', '', undefined])
+      assert.equal(isMaterialGap(no), false, String(no))
+  } finally { rmSync(out, { recursive: true, force: true }) }
 })

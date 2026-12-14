@@ -245,7 +245,7 @@ export async function projectPackageReadiness(projectDir: string, studyId?: stri
   const pkg = await packageRouteReadiness(projectDir, hasProgram ? studyId : undefined, execute && !(preferProtocol && protocolExists))
   if (!protocolExists) return pkg
   const protocol = await protocolRouteReadiness(projectDir, execute)
-  return { ...pkg, protocol: { ready: protocol.ready, problems: protocol.problems, arms: await protocolArms(projectDir), ...await protocolArmList(projectDir).then(({ arms, more }) => ({ armList: arms, armMore: more })), budget: protocol.budget } }
+  return { ...pkg, protocol: { ready: protocol.ready, problems: protocol.problems, arms: await protocolArms(projectDir), ...await protocolArmList(projectDir).then(({ arms, runnableMore, blockedMore }) => ({ armList: arms, runnableMore, blockedMore })), budget: protocol.budget } }
 }
 
 /** The runnable arms of protocol.json (the conditions of a protocol run); [] when it cannot be read. */
@@ -265,7 +265,7 @@ const armReason = (a: Record<string, unknown>): string | undefined => {
 }
 const ARM_LIST_MAX = 60
 
-export async function protocolArmList(projectDir: string): Promise<{ arms: ProtocolArm[]; more: number }> {
+export async function protocolArmList(projectDir: string): Promise<{ arms: ProtocolArm[]; runnableMore: number; blockedMore: number }> {
   try {
     const arms: unknown = JSON.parse(await readFile(join(projectDir, 'protocol.json'), 'utf8'))?.arms
     const seen = new Set<string>()
@@ -278,9 +278,10 @@ export async function protocolArmList(projectDir: string): Promise<{ arms: Proto
       const why = runnable ? undefined : armReason(a)?.slice(0, 600)
       return [{ id, label, runnable, ...(why ? { why } : {}) }]
     })
-    // Bounded for the UI; the rest is counted, never silently dropped.
-    return { arms: all.slice(0, ARM_LIST_MAX), more: Math.max(0, all.length - ARM_LIST_MAX) }
-  } catch { return { arms: [], more: 0 } }
+    // Bounded for the UI; the rest is counted by kind (runs / does not run), never silently dropped.
+    const rest = all.slice(ARM_LIST_MAX)
+    return { arms: all.slice(0, ARM_LIST_MAX), runnableMore: rest.filter((a) => a.runnable).length, blockedMore: rest.filter((a) => !a.runnable).length }
+  } catch { return { arms: [], runnableMore: 0, blockedMore: 0 } }
 }
 
 /** The protocol route alone: protocol.json and the bundled engine's checks. */

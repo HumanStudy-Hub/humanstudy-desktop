@@ -520,7 +520,7 @@ print(json.dumps(out))`], { cwd: proj, encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   assert.deepEqual(JSON.parse(r.stdout), {
     cells: [false, null, 'risk_difference'], odds_ratio: [null, 'different metric', 'odds_ratio'],
-    no_metric: [null, 'different metric', null], estimate: [false, null, 'risk_difference'], unsigned: [null, null, 'cramers_v'],
+    no_metric: [null, null, null], estimate: [false, null, 'risk_difference'], unsigned: [null, null, 'cramers_v'],
   })
 })
 

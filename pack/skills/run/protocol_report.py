@@ -29,6 +29,7 @@ def _num(v) -> str:
 
 
 UNSIGNED = {"phi", "cramers_v"}   # no direction to compare
+INCONSISTENT = __import__("re").compile(r"inconsisten|implausib|duplicat|mismatch|contradict|does not add up|typo", __import__("re").I)
 
 
 def human_side(e: dict, metric: str | None = None) -> tuple[float | None, str, str | None]:
@@ -53,8 +54,10 @@ def human_side(e: dict, metric: str | None = None) -> tuple[float | None, str, s
 
 
 def ai_side(block: dict | None) -> tuple[float | None, str]:
-    if not block or block.get("status") != "computed" or not isinstance(block.get("value"), (int, float)):
-        return None, (block or {}).get("reason") or (block or {}).get("status") or "not computed"
+    if not block:   # no AI result for this effect: the cause is not known here
+        return None, "not available"
+    if block.get("status") != "computed" or not isinstance(block.get("value"), (int, float)):
+        return None, block.get("reason") or block.get("status") or "not available"
     cells = block.get("cells") or {}
     parts = []
     for name, c in cells.items():
@@ -100,10 +103,13 @@ def rows(protocol: dict, effects: dict) -> list[dict]:
             else "metric_unknown" if hmetric is None
             else "no_direction_claimed" if e.get("direction_claimed") is False
             else "unsigned" if hmetric in UNSIGNED or block.get("metric") in UNSIGNED
+            # `suspect` marks a printed value the checks found implausible (hsenv checks.py); say "inconsistent" only
+            # when its own note says so, else a neutral "flagged by the checks".
+            else "inconsistent" if e.get("suspect") and INCONSISTENT.search(str(e.get("suspect")))
             else "flagged" if e.get("suspect") or e.get("direction_unresolved")
             else "zero_human" if h == 0 else "other")
-        # An unsigned metric is not "different": it has no direction (its own finding, its own words).
-        why = "different metric" if skip in ("metric_differs", "metric_unknown") else None
+        # "different metric" only when both sides state a metric and they differ (an unsigned or unstated metric is not).
+        why = "different metric" if skip == "metric_differs" else None
         out.append({"effect": e.get("id"), "metric": block.get("metric") or (e.get("compute") or {}).get("op"),
                     "human_metric": hmetric, "human": h, "human_from": hwhy, "ai": a, "ai_from": awhy,
                     "same_direction": same, "not_compared": why, "skip": skip,
@@ -187,21 +193,22 @@ TEXT = {
         "not_compared": "not compared", "different": "not compared (measured differently)",
         "note": "Each value is the difference between the two conditions compared (a difference in proportions or in means). The people column is the paper's printed numbers; the AI column comes from this run.",
         "prop": "difference in proportions", "mean": "difference in means", "diff": "difference",
-        "vs": "vs", "mean_word": "mean", "no_number": "the paper prints no comparable number", "not_computed": "not computed",
+        "vs": "vs", "mean_word": "mean", "not_available": "not available", "no_number": "the paper prints no comparable number", "not_computed": "not computed",
         "tech": "Technical details", "what_ran": "What ran", "scores": "Scores",
         "how_many": "exactly the approved number per condition: participants the study excludes are scored by its rules and not replaced, so the run stays within its approved model use",
         "baseline": "the random baseline the scores compare against was played without a model and is kept inside this run folder",
         "findings": "What this run found",
+        "mark_no_human": "not compared (the paper prints no comparable number)", "mark_no_ai": "not available (see Technical details)",
         "f_same": "{name}: the AI participants differed in the same direction as the people in the paper.",
         "f_opposite": "{name}: the AI participants differed in the opposite direction from the people in the paper.",
         "f_nodiff": "{name}: the AI participants showed no difference between the conditions.",
         "f_no_human": "{name}: not compared, because the paper prints no comparable number.",
-        "f_no_ai": "{name}: not compared, because it could not be computed from the AI participants' answers.",
+        "f_no_ai": "{name}: not compared; the AI result is not available (see Technical details).",
         "f_metric": "{name}: not compared, because the paper and this run measure it differently.",
         "f_no_claim": "{name}: not compared, because the study does not claim a direction for it.",
         "f_unsigned": "{name}: not compared in direction, because this measure has no direction.",
-        "f_metric_unknown": "{name}: not compared, because the paper's number does not say what it measures.",
-        "f_flagged": "{name}: not compared, because the paper's direction for it is marked as uncertain in the study.",
+        "f_flagged": "{name}: not compared; flagged by the checks (see Technical details).",
+        "f_inconsistent": "{name}: not compared, because the paper's printed numbers for this effect look inconsistent.",
         "f_zero_human": "{name}: not compared in direction, because the paper's difference is zero.",
         "f_other": "{name}: not compared (see Technical details).",
     },
@@ -225,21 +232,22 @@ TEXT = {
         "not_compared": "未比较", "different": "未比较（测量方式不同）",
         "note": "每个数值都是两个条件之间的差（比例之差或均值之差）。人类一栏是论文印出的数字；AI 一栏来自本次运行。",
         "prop": "比例之差", "mean": "均值之差", "diff": "差值",
-        "vs": "对", "mean_word": "均值", "no_number": "论文没有印出可比较的数字", "not_computed": "未能计算",
+        "vs": "对", "mean_word": "均值", "not_available": "无可用结果", "no_number": "论文没有印出可比较的数字", "not_computed": "未能计算",
         "tech": "技术细节", "what_ran": "运行内容", "scores": "评分",
         "how_many": "每个条件正好是批准的人数：研究排除的参与者按研究规则计分、不补人，因此运行不会超出批准的模型用量",
         "baseline": "评分对照的随机基线不用模型生成，保存在本次运行文件夹内",
         "findings": "本次运行的发现",
+        "mark_no_human": "未比较（论文没有印出可比较的数字）", "mark_no_ai": "无可用结果（见技术细节）",
         "f_same": "{name}：AI 参与者的差异方向与论文中的人相同。",
         "f_opposite": "{name}：AI 参与者的差异方向与论文中的人相反。",
         "f_nodiff": "{name}：AI 参与者在各条件之间没有差异。",
         "f_no_human": "{name}：未比较，因为论文没有印出可比较的数字。",
-        "f_no_ai": "{name}：未比较，因为无法根据 AI 参与者的回答计算。",
+        "f_no_ai": "{name}：未比较；没有可用的 AI 结果（见技术细节）。",
         "f_metric": "{name}：未比较，因为论文和本次运行的测量方式不同。",
         "f_no_claim": "{name}：未比较，因为研究没有为它声明方向。",
         "f_unsigned": "{name}：未比较方向，因为这种测量没有方向。",
-        "f_metric_unknown": "{name}：未比较，因为论文的数字没有说明它测量的是什么。",
-        "f_flagged": "{name}：未比较，因为研究中把论文给出的方向标为不确定。",
+        "f_flagged": "{name}：未比较；被检查标记（见技术细节）。",
+        "f_inconsistent": "{name}：未比较，因为论文为这项结果印出的数字看起来不一致。",
         "f_zero_human": "{name}：未比较方向，因为论文中的差值为零。",
         "f_other": "{name}：未比较（见技术细节）。",
     },
@@ -458,7 +466,8 @@ def _plain_metric(metric, T) -> str:
 
 def _plain_from(text: str, T) -> str:
     return text.replace(" vs ", " %s " % T["vs"]).replace(" mean ", " %s " % T["mean_word"]) \
-        .replace("the paper prints no comparable number", T["no_number"]).replace("not computed", T["not_computed"])
+        .replace("the paper prints no comparable number", T["no_number"]).replace("not computed", T["not_computed"]) \
+        .replace("not available", T["not_available"])
 
 
 def page(protocol: dict, run: dict, table: list[dict], rewards: dict | None, partial: bool = False, lang: str = "en") -> str:
@@ -470,7 +479,8 @@ def page(protocol: dict, run: dict, table: list[dict], rewards: dict | None, par
               if isinstance(e, dict)}
     trs = []
     for r in table:
-        mark = ((T["different"] if r["not_compared"] else T["not_compared"]) if r["same_direction"] is None
+        mark = ((T["different"] if r["not_compared"] else T["mark_no_human"] if r.get("skip") == "no_human"
+                 else T["mark_no_ai"] if r.get("skip") == "no_ai" else T["not_compared"]) if r["same_direction"] is None
                 else T["same"] if r["same_direction"] else T["nodiff"] if r["ai"] == 0 else T["opposite"])
         page_ = f' data-page="{r["page"]}"' if isinstance(r["page"], int) else ""
         refs = []
@@ -498,7 +508,7 @@ def page(protocol: dict, run: dict, table: list[dict], rewards: dict | None, par
         elif r["same_direction"] is False:
             key = "f_nodiff" if r["ai"] == 0 else "f_opposite"
         else:
-            key = {"no_human": "f_no_human", "no_ai": "f_no_ai", "metric_differs": "f_metric", "metric_unknown": "f_metric_unknown", "no_direction_claimed": "f_no_claim",
+            key = {"no_human": "f_no_human", "no_ai": "f_no_ai", "metric_differs": "f_metric", "metric_unknown": "f_other", "inconsistent": "f_inconsistent", "no_direction_claimed": "f_no_claim",
                    "unsigned": "f_unsigned", "flagged": "f_flagged", "zero_human": "f_zero_human"}.get(r.get("skip") or "", "f_other")
         findings.append("<li>" + html.escape(T[key].format(name=name)) + "</li>")
     finding_block = (f'<div class="hs-card"><h2 class="hs-h2">{html.escape(T["findings"])}</h2><ul>' + "".join(findings) + "</ul></div>") if findings else ""
