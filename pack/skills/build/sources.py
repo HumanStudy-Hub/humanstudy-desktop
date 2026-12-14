@@ -160,10 +160,23 @@ PRIVATE_DIR = "sources/private/"
 RESEARCHER_LICENSE = "researcher-supplied"
 
 
+LICENCE_KEYS = ("license", "licenseEvidence", "batchLicence")
+CHANGED_NOTE = "licence needs re-checking: the file changed since its licence was recorded"
+
+
 def record(root, rel, old):
     path = root / rel
     entry = dict(old or {})
-    entry.update({"path": rel, "sha256": sha256(path), "bytes": path.stat().st_size})
+    digest = sha256(path)
+    # A licence was recorded for the file with the old hash: a different file at this path inherits none of it (the
+    # caller passes the new file's licence explicitly, or a printed licence is read from it again).
+    if isinstance(old, dict) and old.get("sha256") and old.get("sha256") != digest:
+        for key in LICENCE_KEYS:
+            entry.pop(key, None)
+        entry["licenseNote"] = CHANGED_NOTE
+    elif entry.get("licenseNote") == CHANGED_NOTE and entry.get("license") not in (None, "", "unknown"):
+        entry.pop("licenseNote")
+    entry.update({"path": rel, "sha256": digest, "bytes": path.stat().st_size})
     entry.setdefault("license", "unknown")
     if rel.lower().startswith(RESEARCHER_DIR):  # the researcher's own materials: used in this project, never published
         entry["license"] = RESEARCHER_LICENSE
@@ -180,7 +193,7 @@ def build(root, licenses=None, evidence=None, extra=None):
     known = {f.get("path"): f for f in old.get("files") or [] if isinstance(f, dict)}
     paper = paper_name(root, program)
     if isinstance(old.get("pdf"), dict) and old["pdf"].get("filename"):
-        known.setdefault(old["pdf"]["filename"], {k: v for k, v in old["pdf"].items() if k in ("license", "licenseEvidence")})
+        known.setdefault(old["pdf"]["filename"], {k: v for k, v in old["pdf"].items() if k in ("license", "licenseEvidence", "sha256")})
     files = [record(root, rel, known.get(rel)) for rel in source_files(root, program)]
     for f in files:
         if f.get("license") in (None, "", "unknown") and f["path"].lower().endswith(".pdf"):
@@ -191,6 +204,8 @@ def build(root, licenses=None, evidence=None, extra=None):
             f["license"] = licenses[f["path"]]
         if f["path"] in (evidence or {}):
             f["licenseEvidence"] = evidence[f["path"]]
+        if f.get("licenseNote") == CHANGED_NOTE and f.get("license") not in (None, "", "unknown"):
+            f.pop("licenseNote")   # the new file's licence was given or read again
         for key, values in (extra or {}).items():   # url, linkedToPaper, version of a downloaded file
             if f["path"] in values:
                 f[key] = values[f["path"]]
@@ -205,8 +220,9 @@ def build(root, licenses=None, evidence=None, extra=None):
     out["paper"] = paper_meta
     pdf = next((f for f in files if f["path"] == paper), None)
     if pdf:  # the summary the audit and the app read; same values as its files[] entry
-        out["pdf"] = dict(old.get("pdf") or {}, filename=paper, sha256=pdf["sha256"], bytes=pdf["bytes"],
-                          license=pdf["license"], **({"licenseEvidence": pdf["licenseEvidence"]} if "licenseEvidence" in pdf else {}))
+        base = {k: v for k, v in (old.get("pdf") or {}).items() if k not in LICENCE_KEYS + ("licenseNote",)}
+        out["pdf"] = dict(base, filename=paper, sha256=pdf["sha256"], bytes=pdf["bytes"], license=pdf["license"],
+                          **{k: pdf[k] for k in ("licenseEvidence", "licenseNote") if k in pdf})
         out["pdf"].setdefault("builtFrom", "the PDF the program's page numbers refer to")
     out["files"] = files
     return out

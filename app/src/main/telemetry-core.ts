@@ -502,9 +502,13 @@ export function archiveMayBeCollected(o: { rel: string; resolved: string | null;
     const n = normRel(p), low = n.toLowerCase()
     return low.startsWith('sources/') && !low.startsWith('sources/open/') && n !== 'sources/SOURCE.json'
   })
-  // A record for an earlier file at that path (its sha256 differs) grants nothing (sources.py flags it as changed).
-  const recordSha = last && typeof (last as { sha256?: unknown }).sha256 === 'string' ? ((last as { sha256: string }).sha256).toLowerCase() : undefined
-  const current = recordSha === undefined || (o.sha256 !== undefined && recordSha === o.sha256)
+  // A record for an earlier file at that path (its sha256 differs) grants nothing (sources.py flags it as changed);
+  // a sha256 field that is present but not a 64-hex hash grants nothing either. Only a record without the field
+  // falls back to its licence alone.
+  const hasSha = last !== undefined && Object.prototype.hasOwnProperty.call(last, 'sha256')
+  const recordSha = hasSha ? (last as { sha256?: unknown }).sha256 : undefined
+  const current = !hasSha || (typeof recordSha === 'string' && /^[0-9a-f]{64}$/i.test(recordSha)
+    && o.sha256 !== undefined && recordSha.toLowerCase() === o.sha256)
   if (inSources && !(last && typeof last.license === 'string' && OPEN_LICENCE.test(last.license) && current)) return false
   return true
 }

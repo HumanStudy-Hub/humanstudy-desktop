@@ -1295,6 +1295,9 @@ await test('a source archive is collected only when its plan names a resolved pr
   assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT', sha256: 'd'.repeat(64) }] } }), false, 'stale record')
   assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT', sha256: sha.toUpperCase() }] } }), true, 'current record')
   assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: S, license: 'MIT', sha256: sha }] } }), false, 'no current hash to compare')
+  for (const bad of ['123', null, 'z'.repeat(64), 7, ''])
+    assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT', sha256: bad }] } }), false, `malformed sha ${bad}`)
+  assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT' }] } }), true, 'no sha field: licence alone')
   // only the exact sources/SOURCE.json is exempt; a file named sources/source.json needs a licence like any other
   assert.equal(ok({ rel: 'sources/source.json', resolved: 'sources/source.json' }), false, 'lower-case source.json')
   assert.equal(ok({ rel: 'Sources/Supp.pdf', resolved: 'Sources/Supp.pdf' }), false, 'Sources/ is sources/ there too')
