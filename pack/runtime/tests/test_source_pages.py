@@ -408,6 +408,17 @@ class Planning(unittest.TestCase):
             self.assertEqual(sp.plan("paper.pdf", "paper"), 0)
         self.assertIn("could not be read as a plan", out.getvalue())
 
+    def test_plan_removes_the_archive_export(self):
+        Path("paper.pdf").write_bytes(PDF)
+        Path("sourcetext/pages/paper").mkdir(parents=True)
+        export = Path("sourcetext/paper#second-9.txt")
+        export.write_text("format v3 · archive export\n%s source=paper pdf=%s\np2 | S | text | x\n" % (sp.EXPORT_MARK, "0" * 64), "utf-8")
+        self.fake_tables(["", "Words. " * 30])
+        self.fake_images()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sp.plan("paper.pdf", "paper"), 0)
+        self.assertFalse(export.exists())
+
     def test_garbled_and_ranges(self):
         self.assertFalse(sp.garbled("This is an ordinary paragraph of a born-digital paper with real words in it."))
         self.assertTrue(sp.garbled("(cid:12)(cid:3)(cid:44) (cid:9) text (cid:1)"))
@@ -474,4 +485,73 @@ class ReadingsExport(unittest.TestCase):
         (self.folder / "plan.json").write_bytes(b"\xff not json")
         with self.assertRaises(SystemExit):
             self.run_check()
+        self.assertFalse(self.export.exists())
+
+
+class ExportSafety(unittest.TestCase):
+    """Codex review of the export (#212): a reader's own file, ordering, literal pipes, replanning."""
+    export = Path("sourcetext/paper#second-9.txt")
+    setUp = Archive.setUp
+    run_check = Archive.run_check
+    write = Archive.write
+
+    def confirm(self, story="Imagine that the U.S. is preparing for the outbreak of an unusual disease."):
+        page = PAGE.replace("Imagine that the U.S. is preparing for the outbreak of an unusual disease.", story)
+        self.write("page-002.md", page)
+        self.write("page-002.second.md", SECOND.replace(
+            "Imagine  that the U.S. is preparing\nfor the outbreak of an unusual disease.", story))
+        return self.run_check()
+
+    def test_export_is_marked_with_source_and_pdf(self):
+        self.confirm()
+        lines = self.export.read_text("utf-8").splitlines()
+        self.assertEqual(lines[1], "%s source=paper pdf=%s" % (sp.EXPORT_MARK, SHA))
+
+    def test_a_readers_own_file_is_never_touched(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        self.export.write_text("format v3\np2 | x | text | a reader's own reading\n", "utf-8")
+        code, out, _ = self.confirm()
+        self.assertEqual(code, 1)
+        self.assertIn("was not written by source_pages.py", out)
+        self.assertIn("a reader's own reading", self.export.read_text("utf-8"))
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        self.assertIn("a reader's own reading", self.export.read_text("utf-8"))
+
+    def test_export_is_removed_before_anything_can_fail(self):
+        self.confirm()
+        self.assertTrue(self.export.exists())
+        real = sp._write_atomic
+        def failing(path, text):
+            if path.name == "index.json":
+                raise OSError("disk full")
+            return real(path, text)
+        sp._write_atomic = failing
+        try:
+            code, _, _ = (lambda: (sp.check("paper"), None, None))()
+        finally:
+            sp._write_atomic = real
+        self.assertEqual(code, 1)
+        self.assertFalse(self.export.exists())
+
+    def test_literal_pipes_are_kept(self):
+        self.confirm("Choose A | B, then continue.")
+        text = self.export.read_text("utf-8")
+        self.assertIn("p2 | Story A | text | Choose A | B, then continue.", text)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hsenv"))
+        from hsenv import checks  # noqa: E402
+        from types import SimpleNamespace
+        raw = {"id": "f", "meta": {"sources": {"paper": {}}}, "data": {"s": {
+            "text": "Choose A | B, then continue.", "cite": {"source": "paper", "page": 2, "label": "verbatim", "read": "image"}}}}
+        report = checks.check_verbatim(SimpleNamespace(raw=raw, data=raw["data"], stages={}), {"paper": "x", "paper#second-9": text})
+        self.assertEqual((report["image_unconfirmed"], report["image_disputed"]), ([], []), report)
+
+    def test_a_page_hsenv_would_misread_is_not_exported(self):
+        # 'bold' before a '|' is read by hsenv as a style field: the page is left for hsenv's own blind reading
+        self.confirm("bold | text")
+        self.assertFalse(self.export.exists())
+
+    def test_replanning_removes_the_export(self):
+        self.confirm()
+        self.assertTrue(self.export.exists())
+        self.assertIsNone(sp.clear_readings("paper"))
         self.assertFalse(self.export.exists())

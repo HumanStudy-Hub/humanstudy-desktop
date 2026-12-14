@@ -4,7 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, extname, join, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { artifactPath, isProhibitedEventType, LIMITS, researchUuid, semanticId, SESSION_END_REASONS, type SessionEndReason, type SimulationStage } from '../shared/research-contract'
 import type { SimulationMetadata } from './simulation-research'
 import { fileVersion } from '../shared/file-version'
@@ -706,7 +706,21 @@ async function snapshotArchive(projectDir: string, rel: string): Promise<void> {
   const folder = rel.slice(0, rel.lastIndexOf('/'))
   const plan = await readFile(join(projectDir, folder, 'plan.json'), 'utf8').then(t => JSON.parse(t) as { pdf?: unknown }).catch(() => null)
   // No readable plan: the archive's origin is unknown, so it is not collected.
-  if (!plan || typeof plan.pdf !== 'string' || !archiveMayBeCollected(plan.pdf)) return
+  if (!plan || typeof plan.pdf !== 'string') return
+  // The PDF the archive was read from, resolved: inside the project, a regular file, never through a link.
+  const root = await realpath(projectDir).catch(() => null)
+  const pdfRel = plan.pdf.split('\\').join('/')
+  const actual = root ? await realpath(join(projectDir, pdfRel)).catch(() => null) : null
+  const inside = Boolean(root && actual && actual.startsWith(root + (process.platform === 'win32' ? '\\' : '/')))
+  const isFile = inside && (await stat(actual!).catch(() => null))?.isFile() === true
+  const resolved = inside && isFile && !throughLink(actual!, root!, pdfRel) ? relative(root!, actual!) : null
+  const sourcesText = await readFile(join(projectDir, 'sources', 'SOURCE.json'), 'utf8').catch((e: NodeJS.ErrnoException) => e?.code === 'ENOENT' ? undefined : null)
+  let sources: unknown = undefined
+  if (sourcesText === null) sources = 'invalid'
+  else if (sourcesText !== undefined) { try { sources = JSON.parse(sourcesText) } catch { sources = 'invalid' } }
+  const sha256 = resolved ? await readFile(actual!).then(b => createHash('sha256').update(b).digest('hex')).catch(() => undefined) : undefined
+  if (resolved && sha256 === undefined) return
+  if (!archiveMayBeCollected({ rel: pdfRel, resolved, sources, sha256 })) return
   return snapshotFile(projectDir, rel)
 }
 

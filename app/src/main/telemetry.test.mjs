@@ -1275,10 +1275,23 @@ await test('movement and keystroke streams are rejected while semantic actions r
   for (const type of ['tab.switch', 'source.select', 'composer.send', 'source.page', 'permission.reply']) assert.ok(t.track(type), type)
 })
 
-await test('a source archive is collected only when its plan names a project PDF that is not private material', () => {
-  const { archiveMayBeCollected } = core
-  for (const pdf of ['paper.pdf', 'sources/supplement.pdf', 'sources/papers/smith 2001.pdf']) assert.equal(archiveMayBeCollected(pdf), true, pdf)
-  for (const pdf of ['sources/private/paper.pdf', 'sources/researcher/x.pdf', 'sources/quarantine/x.pdf', 'original-text/x.pdf',
-    'sources\\private\\paper.pdf', 'sources/x.humanstudy.zip', '../outside.pdf', 'a/../../b.pdf', '/Users/me/paper.pdf'])
-    assert.equal(archiveMayBeCollected(pdf), false, pdf)
+await test('a source archive is collected only when its plan names a resolved project PDF that is not private material', () => {
+  const { archiveMayBeCollected: ok } = core
+  const sha = 'a'.repeat(64)
+  for (const [rel, resolved] of [['paper.pdf', 'paper.pdf'], ['sources/supplement.pdf', 'sources/supplement.pdf'], ['sources/papers/smith 2001.pdf', 'sources/papers/smith 2001.pdf']])
+    assert.equal(ok({ rel, resolved, sha256: sha }), true, rel)
+  // plan path strings that are not plain project-relative paths
+  for (const rel of ['/Users/me/paper.pdf', 'C:/Users/me/paper.pdf', 'C:\\Users\\me\\paper.pdf', '//server/share/p.pdf', '../outside.pdf', 'a/../../b.pdf', ''])
+    assert.equal(ok({ rel, resolved: 'paper.pdf' }), false, rel)
+  // private by either the plan's path or the resolved path (a link alias resolves elsewhere; the caller passes null for links)
+  for (const [rel, resolved] of [['sources/private/paper.pdf', 'sources/private/paper.pdf'], ['paper.pdf', 'sources/private/paper.pdf'],
+    ['sources/researcher/x.pdf', 'sources/researcher/x.pdf'], ['original-text/x.pdf', 'original-text/x.pdf'], ['x.humanstudy.zip', 'x.humanstudy.zip'], ['paper.pdf', null]])
+    assert.equal(ok({ rel, resolved }), false, `${rel} -> ${resolved}`)
+  // SOURCE.json: private or researcher-supplied by path or by content hash; unreadable fails closed
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', private: true }] } }), false)
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', license: 'researcher-supplied' }] } }), false)
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'sources/private/copy.pdf', sha256: sha, private: true }] } }), false)
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: 'invalid' }), false)
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: 'x' } }), false)
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'paper.pdf', license: 'CC-BY-4.0' }] } }), true)
 })

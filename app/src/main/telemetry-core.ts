@@ -436,11 +436,33 @@ export const throughLink = (actual: string, root: string, rel: string): boolean 
 export const mayCaptureProgram = (o: { actual: string; root: string; published: boolean; head?: Uint8Array }): boolean =>
   !throughLink(o.actual, o.root, 'program.json') && !(o.published && canCarryRestored('program.json', o.head))
 
-/** Whether a source archive (sourcetext/pages/<source>/) may be collected, given the PDF its plan.json names:
- *  never an archive of private material, the restored-wording cache or a downloaded study's contents. */
-export function archiveMayBeCollected(pdf: string): boolean {
-  const p = pdf.split('\\').join('/')
-  return !PRIVATE_MATERIAL.test(decoded(p)) && !STUDY_PACKAGE.test(decoded(p)) && !/(?:^|\/)\.\.(?:\/|$)/.test(p) && !p.startsWith('/')
+/** Whether a source archive (sourcetext/pages/<source>/) may be collected, given the PDF its plan.json names. The
+ *  caller resolves that PDF first; everything uncertain fails closed (not collected):
+ *  - `rel`: the plan's path, which must be a plain project-relative path (no absolute or drive path, no '..');
+ *  - `resolved`: the PDF's real path relative to the real project folder, or null when it does not resolve inside
+ *    the project, is not a regular file, or is reached through a link;
+ *  - `sources`: sources/SOURCE.json as parsed, undefined when the project has none, 'invalid' when unreadable;
+ *  - `sha256`: the PDF's content hash.
+ *  Never an archive of private material (by either path), a study file, or a file SOURCE.json marks private or
+ *  researcher-supplied (by path or by content hash). */
+export function archiveMayBeCollected(o: { rel: string; resolved: string | null; sources?: unknown; sha256?: string }): boolean {
+  const rel = o.rel.split('\\').join('/')
+  if (!rel || rel.startsWith('/') || /^[A-Za-z]:/.test(rel) || rel.startsWith('//') || /(?:^|\/)\.\.(?:\/|$)/.test(rel)) return false
+  if (o.resolved === null) return false
+  const real = o.resolved.split('\\').join('/')
+  for (const p of [rel, real]) if (PRIVATE_MATERIAL.test(decoded(p)) || STUDY_PACKAGE.test(decoded(p))) return false
+  if (o.sources === undefined) return true
+  if (o.sources === 'invalid' || !o.sources || typeof o.sources !== 'object') return false
+  const files = (o.sources as { files?: unknown }).files
+  if (files !== undefined && !Array.isArray(files)) return false
+  for (const f of (files as unknown[] | undefined) ?? []) {
+    if (!f || typeof f !== 'object') continue
+    const e = f as { path?: unknown; sha256?: unknown; private?: unknown; license?: unknown }
+    const same = (typeof e.path === 'string' && [rel, real].includes(e.path.split('\\').join('/')))
+      || (typeof e.sha256 === 'string' && o.sha256 !== undefined && e.sha256 === o.sha256)
+    if (same && (e.private === true || e.license === 'researcher-supplied')) return false
+  }
+  return true
 }
 
 /** Whether research capture may collect a project file. Never: run outputs (artifacts/simulations/, runs/) of a
