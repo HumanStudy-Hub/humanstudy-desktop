@@ -350,6 +350,12 @@ print(json.dumps({'status': meta['status'], 'completed': meta['participants']['c
   // S9: the engine's scores (hsenv.score via run_study), with their labels and not-computable reasons.
   assert.match(tech, /Scores — offline report, not a leaderboard/)
   assert.match(tech, /<b>Significance agreement<\/b>/, 'reward names in words')
+  // 0.8.12: one plain sentence per result up front; scores in plain words, engine codes collapsed under "Engine codes".
+  assert.match(front, /What this run found/)
+  assert.match(tech, /How closely the AI matched the paper/)
+  assert.match(tech, /The paper does not print how much people(?:'|&#x27;)s answers varied \(the SD\)\./, 'not computable: the plain reason')
+  const [, codes] = tech.split(/data-hs-control="engine-codes"[^>]*>Engine codes<\/summary>/)
+  assert.ok(codes && /engine code: significance_match-v1/.test(codes), 'raw codes only under Engine codes')
   assert.match(tech, /<code class="hs-code">engine code: significance_match-v1<\/code>/, 'raw codes only in a labelled code line')
   assert.match(page, /significance_match-v1/)
   assert.match(tech, /unofficial comparison: values only, no pass or fail/, '5 per arm, the paper had 10')

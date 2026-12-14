@@ -3,7 +3,7 @@
 import { readdir, readFile, realpath, lstat, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
-import { packageReadiness, type BlockedArm, type OriginalTextNeed, type PackageReadiness, type PackageFile, type ScientificReport } from '../shared/package-readiness'
+import { packageReadiness, type BlockedArm, type ProtocolArm, type OriginalTextNeed, type PackageReadiness, type PackageFile, type ScientificReport } from '../shared/package-readiness'
 import { parseScientificReport } from './scientific-readiness'
 import { saveProjectText } from './program-save'
 import { formatTokens, MAX_PER_CONDITION, MAX_RUN_TOKENS, protocolRunLimits, type ProtocolBudget, type RunLimits } from '../shared/run-limits'
@@ -245,7 +245,7 @@ export async function projectPackageReadiness(projectDir: string, studyId?: stri
   const pkg = await packageRouteReadiness(projectDir, hasProgram ? studyId : undefined, execute && !(preferProtocol && protocolExists))
   if (!protocolExists) return pkg
   const protocol = await protocolRouteReadiness(projectDir, execute)
-  return { ...pkg, protocol: { ready: protocol.ready, problems: protocol.problems, arms: await protocolArms(projectDir), budget: protocol.budget } }
+  return { ...pkg, protocol: { ready: protocol.ready, problems: protocol.problems, arms: await protocolArms(projectDir), armList: await protocolArmList(projectDir), budget: protocol.budget } }
 }
 
 /** The runnable arms of protocol.json (the conditions of a protocol run); [] when it cannot be read. */
@@ -254,6 +254,23 @@ export async function protocolArms(projectDir: string): Promise<string[]> {
     const arms: unknown = JSON.parse(await readFile(join(projectDir, 'protocol.json'), 'utf8'))?.arms
     return [...new Set((Array.isArray(arms) ? arms : []).filter((a) => a?.runnable !== false).map((a) => a?.id)
       .filter((id): id is string => typeof id === 'string' && id !== ''))]
+  } catch { return [] }
+}
+
+/** Every participant group of protocol.json with its label and, when it cannot run, the reason protocol.json gives. */
+export async function protocolArmList(projectDir: string): Promise<ProtocolArm[]> {
+  try {
+    const arms: unknown = JSON.parse(await readFile(join(projectDir, 'protocol.json'), 'utf8'))?.arms
+    const seen = new Set<string>()
+    return (Array.isArray(arms) ? arms : []).flatMap((a): ProtocolArm[] => {
+      const id = typeof a?.id === 'string' ? a.id : ''
+      if (!id || seen.has(id)) return []
+      seen.add(id)
+      const label = typeof a.label === 'string' && a.label.trim() ? a.label.trim().slice(0, 300) : id
+      const runnable = a.runnable !== false
+      const why = !runnable && typeof a.why === 'string' && a.why.trim() ? a.why.trim().slice(0, 600) : undefined
+      return [{ id, label, runnable, ...(why ? { why } : {}) }]
+    }).slice(0, 60)
   } catch { return [] }
 }
 
@@ -268,7 +285,7 @@ async function protocolRouteReadiness(projectDir: string, execute = true): Promi
     try {
       const arms = JSON.parse(await readFile(join(projectDir, 'protocol.json'), 'utf8')).arms
       blocked = (Array.isArray(arms) ? arms : []).filter(a => a?.runnable === false && typeof a.why === 'string')
-        .map(a => ({ id: String(a.id ?? ''), why: a.why as string }))
+        .map(a => ({ id: String(a.id ?? ''), why: a.why as string, ...(typeof a.label === 'string' && a.label.trim() ? { label: a.label.trim().slice(0, 300) } : {}) }))
       if (blocked.length) why = blocked.map(a => `${a.id}: ${a.why}`).join('\n')
     } catch { /* the protocol checker reports invalid files */ }
     problems.unshift({ check: 'materials', reason: why, ...(blocked.length ? { arms: blocked } : {}) })

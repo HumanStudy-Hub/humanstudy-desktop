@@ -181,6 +181,14 @@ TEXT = {
         "tech": "Technical details", "what_ran": "What ran", "scores": "Scores",
         "how_many": "exactly the approved number per condition: participants the study excludes are scored by its rules and not replaced, so the run stays within its approved model use",
         "baseline": "the random baseline the scores compare against was played without a model and is kept inside this run folder",
+        "findings": "What this run found",
+        "f_same": "{name}: the AI participants differed in the same direction as the people in the paper.",
+        "f_opposite": "{name}: the AI participants differed in the opposite direction from the people in the paper.",
+        "f_nodiff": "{name}: the AI participants showed no difference between the conditions.",
+        "f_no_human": "{name}: not compared, because the paper prints no comparable number.",
+        "f_no_ai": "{name}: not compared, because it could not be computed from the AI participants' answers.",
+        "f_metric": "{name}: not compared, because the paper and this run measure it differently.",
+        "f_no_claim": "{name}: not compared, because the paper states no direction for it.",
     },
     "zh": {
         "banner": "AI 参与者的模拟实验——不是真人数据。这是与论文印出数字的比较，不是排行榜。",
@@ -206,6 +214,14 @@ TEXT = {
         "tech": "技术细节", "what_ran": "运行内容", "scores": "评分",
         "how_many": "每个条件正好是批准的人数：研究排除的参与者按研究规则计分、不补人，因此运行不会超出批准的模型用量",
         "baseline": "评分对照的随机基线不用模型生成，保存在本次运行文件夹内",
+        "findings": "本次运行的发现",
+        "f_same": "{name}：AI 参与者的差异方向与论文中的人相同。",
+        "f_opposite": "{name}：AI 参与者的差异方向与论文中的人相反。",
+        "f_nodiff": "{name}：AI 参与者在各条件之间没有差异。",
+        "f_no_human": "{name}：未比较，因为论文没有印出可比较的数字。",
+        "f_no_ai": "{name}：未比较，因为无法根据 AI 参与者的回答计算。",
+        "f_metric": "{name}：未比较，因为论文和本次运行的测量方式不同。",
+        "f_no_claim": "{name}：未比较，因为论文没有说明它的方向。",
     },
 }
 
@@ -281,16 +297,88 @@ STATUS = {"en": {"scored": "scored", "not_computable": "not computable", "agent_
           "zh": {"scored": "已计分", "not_computable": "无法计算", "agent_side_failed": "AI 一侧无法计算"}}
 
 
+# What each score measures, in one line (the reader's question, not the engine's).
+REWARD_MEANING = {
+    "en": {"significance_match": "Whether the AI participants show a reliable difference where the paper did.",
+           "direction_match": "Whether the AI participants differ in the same direction as the people in the paper.",
+           "effect_gap": "How far the AI difference is from the paper's difference.",
+           "within_human_range": "Whether the AI result lies within the range the paper's numbers allow.",
+           "human_noise_score": "How close the AI result is, allowing for the variation among people.",
+           "spread_check": "Whether the AI answers vary as much as people's answers did.",
+           "validity": "How many AI answers were valid for the study's questions.",
+           "loglik": "How well the AI participants predict each person's own answers."},
+    "zh": {"significance_match": "论文中有可靠差异的地方，AI 参与者是否也有。",
+           "direction_match": "AI 参与者的差异方向是否与论文中的人相同。",
+           "effect_gap": "AI 的差异与论文的差异相差多少。",
+           "within_human_range": "AI 的结果是否落在论文数字允许的范围内。",
+           "human_noise_score": "考虑到人与人之间的波动，AI 的结果有多接近。",
+           "spread_check": "AI 回答的离散程度是否与人的回答相当。",
+           "validity": "AI 的回答中有多少对研究的问题是有效的。",
+           "loglik": "AI 参与者能多好地预测每个人自己的回答。"},
+}
+
+# The engine's reasons for a score it could not compute, in plain words (first match wins; the raw reason stays under
+# "Engine codes"). The words say why, never more than the engine said.
+PLAIN_REASONS = [
+    ("needs individual human data", {
+        "en": "The paper reports only group results, not each person's answers, so this score cannot be computed.",
+        "zh": "论文只报告了群体结果，没有每个人的回答，所以无法计算这一项。"}),
+    ("no printed human sd", {
+        "en": "The paper does not print how much people's answers varied (the SD).",
+        "zh": "论文没有印出人的回答的离散程度（标准差）。"}),
+    ("no human value", {"en": "The paper prints no comparable number for this result.", "zh": "论文没有为这项结果印出可比较的数字。"}),
+    ("no human direction", {"en": "The paper does not say in which direction this result went.", "zh": "论文没有说明这项结果的方向。"}),
+    ("no baseline", {"en": "The random comparison run was not available.", "zh": "没有可用的随机对照运行。"}),
+    ("uninformative without a floor", {
+        "en": "The paper's own result is too uncertain to compare against.", "zh": "论文本身的结果不确定性太大，无法用来比较。"}),
+    ("human side alone", {
+        "en": "The paper's own result is too uncertain to compare against.", "zh": "论文本身的结果不确定性太大，无法用来比较。"}),
+    ("no planned agent n", {
+        "en": "The paper does not print its group sizes, so the expected variation cannot be estimated.",
+        "zh": "论文没有印出各组人数，无法估计预期的波动。"}),
+    ("agent_side_failed", {
+        "en": "The AI participants' answers for this result could not be analysed.", "zh": "这项结果中 AI 参与者的回答无法分析。"}),
+    ("no agent", {"en": "There were no usable AI answers for this result.", "zh": "这项结果没有可用的 AI 回答。"}),
+    ("no comparable arm", {
+        "en": "No condition had enough varied answers to compare.", "zh": "没有任何条件有足够且有变化的回答可以比较。"}),
+    ("has no sign", {"en": "This kind of measure has no direction to compare.", "zh": "这类测量没有可比较的方向。"}),
+    ("analysed agent n", {
+        "en": "Too few AI answers remained after the study's exclusions.", "zh": "按研究规则排除后，剩下的 AI 回答太少。"}),
+]
+
+
+def plain_reason(reason: str, lang: str = "en") -> str:
+    low = str(reason or "").lower()
+    for key, words in PLAIN_REASONS:
+        if key in low:
+            return words[lang_of(lang)]
+    return "The engine could not compute this score for the reason under Engine codes." if lang_of(lang) == "en" \
+        else "引擎无法计算这一项，原因见“引擎代码”。"
+
+
+CARD = {
+    "en": {"title": "How closely the AI matched the paper", "lead": "Each score compares this run with the paper's printed numbers.",
+           "computed": "{a} of {n} results scored", "nc_title": "Could not be computed", "codes": "Engine codes",
+           "score": "Score", "result": "Result", "basis": "Based on"},
+    "zh": {"title": "AI 与论文的接近程度", "lead": "每一项都把本次运行与论文印出的数字比较。",
+           "computed": "{n} 项结果中有 {a} 项计分", "nc_title": "无法计算的项", "codes": "引擎代码",
+           "score": "评分项", "result": "结果", "basis": "依据"},
+}
+
+
 def scores_card(run: dict, rewards: dict | None, partial: bool = False, lang: str = "en") -> str:
-    """The engine's scores (hsenv.score.summarize, as run_study writes them in run.json evaluation.rewards): each
-    reward's value and verdict with its labels (offline_report, official or not, a verdict on an unverified human
-    n, the intention-to-treat flags, the view) and why items were not computable. Nothing is recomputed here."""
-    X = TECH[lang_of(lang)]
+    """The engine's scores (hsenv.score.summarize, as run_study writes them in run.json evaluation.rewards), in plain
+    words: the scores that were computed, with what each measures and its verdict (only on a strict official run);
+    the scores that could not be computed, with the reason in plain words; every engine code, raw reason and label
+    (offline_report, official or not, unverified human n, intention-to-treat, view) under a collapsed "Engine codes".
+    Nothing is recomputed here."""
+    L = lang_of(lang)
+    X, C = TECH[L], CARD[L]
     ev = (run.get("evaluation") or {})
     summary = ev.get("rewards")
     if not isinstance(summary, dict):
         why = summary if isinstance(summary, str) else X["none"]
-        return f'<div class="hs-card"><h2 class="hs-h2">{X["scores"]}</h2><p class="hs-sub">{_esc(why)}</p></div>'
+        return f'<div class="hs-card"><h2 class="hs-h2">{_esc(C["title"])}</h2><p class="hs-sub">{_esc(why)}</p></div>'
     plan = ev.get("plan") or {}
     basis = plan.get("human_n_basis") or {}
     # "official" only on the strict definition: official plan, verified human n, complete run (UX re-check).
@@ -298,40 +386,51 @@ def scores_card(run: dict, rewards: dict | None, partial: bool = False, lang: st
     head = [X["official"] if strict else X["unofficial"]]
     if plan.get("n_unverified_arms"):
         head.append(X["unverified"] % ", ".join(map(str, plan["n_unverified_arms"])))
-    basis_line = (f'<p><code class="hs-code">{_esc(X["code"])}: {_esc(X["basis"] + ", ".join(f"{k} {v}" for k, v in sorted(basis.items())))}</code></p>'
-                  if basis else "")
-    trs = []
+    trs, missing, codes = [], [], []
     for rid, r in summary.items():
         if not isinstance(r, dict):
             continue
-        value = X["nc"] if r.get("value") is None else _num(r.get("value"))
-        verdict = (X["no_verdict_partial"] if partial else X["no_verdict"] if r.get("passed") is None or not strict
-                   else X["passed"] if r.get("passed") else X["not_passed"])
-        flags = [x for x in (
-            X["scope"], X["official_flag"] if strict else X["unofficial_flag"],
-            X["itt_unchecked"] if r.get("itt_unchecked") else None,
-            X["itt_na"] if r.get("itt_not_applicable") else None,
-            ) if x]
-        reasons = r.get("reasons") or {}
-        nc = r.get("not_computable") or 0
-        why = "; ".join(f"{k} ({n})" for k, n in reasons.items()) if reasons else ""
-        L = lang_of(lang)
         base = rid.rsplit("-", 1)[0]
         name = REWARD_NAMES[L].get(base, base.replace("_", " "))
+        meaning = REWARD_MEANING[L].get(base, "")
+        reasons = r.get("reasons") or {}
+        nc = int(r.get("not_computable") or 0)
+        scored = r.get("n_scored")
+        verdict = (X["no_verdict_partial"] if partial else X["no_verdict"] if r.get("passed") is None or not strict
+                   else X["passed"] if r.get("passed") else X["not_passed"])
+        flags = [x for x in (X["scope"], X["official_flag"] if strict else X["unofficial_flag"],
+                             X["itt_unchecked"] if r.get("itt_unchecked") else None,
+                             X["itt_na"] if r.get("itt_not_applicable") else None) if x]
+        raw_why = "; ".join(f"{k} ({n})" for k, n in reasons.items()) if reasons else ""
         status = STATUS[L].get(str(r.get("status") or ""), str(r.get("status") or ""))
-        trs.append(f'<tr><td><b>{_esc(name)}</b><br><span class="hs-sub">{_esc(status)}</span>'
-                   f'<br><code class="hs-code">{_esc(X["code"])}: {_esc(rid)}</code></td>'
-                   f'<td>{value}<br><span class="hs-sub">{verdict}</span></td>'
-                   f'<td>{_esc(X["scored"].format(a=r.get("n_scored") if r.get("n_scored") is not None else "—", b=nc))}'
-                   f'{"<br><code class=hs-code>" + _esc(X["reason"]) + ": " + _esc(why) + "</code>" if why else ""}</td>'
-                   f'<td><span class="hs-sub">{_esc(" · ".join(flags))}</span></td></tr>')
+        codes.append(f'<li><code class="hs-code">{_esc(X["code"])}: {_esc(rid)}</code> · {_esc(status)} · {_esc(verdict)}'
+                     f' · {_esc(X["scored"].format(a=scored if scored is not None else "—", b=nc))}'
+                     f'{"<br><code class=hs-code>" + _esc(X["reason"]) + ": " + _esc(raw_why) + "</code>" if raw_why else ""}'
+                     f'<br><span class="hs-sub">{_esc(" · ".join(flags))}</span></li>')
+        plain = sorted({plain_reason(k, L) for k in reasons}) if reasons else []
+        if r.get("value") is None:
+            missing.append(f'<li><b>{_esc(name)}</b> — {_esc(" ".join(plain) or plain_reason(str(r.get("status") or ""), L))}</li>')
+            continue
+        total = (scored or 0) + nc
+        items = C["computed"].format(a=scored if scored is not None else "—", n=total if scored is not None else "—")
+        note = (" " + " ".join(plain)) if nc and plain else ""
+        shown_verdict = verdict if strict or partial else ""
+        trs.append(f'<tr><td><b>{_esc(name)}</b><br><span class="hs-sub">{_esc(meaning)}</span></td>'
+                   f'<td>{_num(r.get("value"))}{"<br><span class=hs-sub>" + _esc(shown_verdict) + "</span>" if shown_verdict else ""}</td>'
+                   f'<td><span class="hs-sub">{_esc(items + "." + note)}</span></td></tr>')
     text = ev.get("text_report")
     pre = (f'<details><summary class="hs-sub" data-hs-control="reward-details" data-hs-action="toggle" data-hs-kind="boolean">{X["text"]}</summary><pre>{_esc(chr(10).join(map(str, text)))}</pre></details>'
            if isinstance(text, list) and text and strict else "")   # its lines carry passed=…: only on a strict official run
-    return (f'<div class="hs-card"><h2 class="hs-h2">{X["scores"]} — {_esc(X["scope"])}</h2>'
-            f'<p class="hs-sub">{_esc("; ".join(head))}</p>{basis_line}'
-            f'<table class="hs-results"><thead><tr><th>{X["reward"]}</th><th>{X["value"]}</th><th>{X["items"]}</th><th>{X["labels"]}</th></tr></thead><tbody>'
-            + "".join(trs) + f'</tbody></table>{pre}</div>')
+    basis_line = (f'<p><code class="hs-code">{_esc(X["code"])}: {_esc(X["basis"] + ", ".join(f"{k} {v}" for k, v in sorted(basis.items())))}</code></p>'
+                  if basis else "")
+    table = (f'<table class="hs-results"><thead><tr><th>{C["score"]}</th><th>{X["value"]}</th><th>{C["basis"]}</th></tr></thead><tbody>'
+             + "".join(trs) + '</tbody></table>') if trs else ""
+    nc_block = (f'<h3 class="hs-h3">{_esc(C["nc_title"])}</h3><ul class="hs-sub">' + "".join(missing) + '</ul>') if missing else ""
+    engine = (f'<details><summary class="hs-sub" data-hs-control="engine-codes" data-hs-action="toggle" data-hs-kind="boolean">{_esc(C["codes"])}</summary>'
+              f'<p class="hs-sub">{_esc(X["scores"])} — {_esc(X["scope"])}. {_esc("; ".join(head))}</p>{basis_line}<ul>' + "".join(codes) + f'</ul>{pre}</details>')
+    return (f'<div class="hs-card"><h2 class="hs-h2">{_esc(C["title"])}</h2>'
+            f'<p class="hs-sub">{_esc(C["lead"])} {_esc(TEXT[L]["official"] if strict else TEXT[L]["unofficial"])}</p>'
+            f'{table}{nc_block}{engine}</div>')
 
 
 def _plain_metric(metric, T) -> str:
@@ -372,6 +471,23 @@ def page(protocol: dict, run: dict, table: list[dict], rewards: dict | None, par
             f'<td>{_num(r["human"])}<br><span class="hs-sub">{html.escape(_plain_from(r["human_from"], T))}</span> {references}</td>'
             f'<td>{_num(r["ai"])}<br><span class="hs-sub">{html.escape(_plain_from(r["ai_from"], T))}</span></td>'
             f'<td>{mark}</td></tr>')
+    findings = []
+    for r in table:
+        name = labels.get(r["effect"]) or str(r["effect"]).replace("_", " ")
+        if r["same_direction"] is True:
+            key = "f_same"
+        elif r["same_direction"] is False:
+            key = "f_nodiff" if r["ai"] == 0 else "f_opposite"
+        elif r["human"] is None:
+            key = "f_no_human"
+        elif r["ai"] is None:
+            key = "f_no_ai"
+        elif r["not_compared"]:
+            key = "f_metric"
+        else:
+            key = "f_no_claim"
+        findings.append("<li>" + html.escape(T[key].format(name=name, why=_plain_from(r["ai_from"], T))) + "</li>")
+    finding_block = (f'<div class="hs-card"><h2 class="hs-h2">{html.escape(T["findings"])}</h2><ul>' + "".join(findings) + "</ul></div>") if findings else ""
     rew = scores_card(run, rewards, partial, L)
     p = run.get("participants") or {}
     f = run.get("f") or {}
@@ -416,6 +532,7 @@ details pre {{ white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; 
 <h1>{html.escape(title)}</h1>
 <p class="hs-sub">{html.escape(paragraph(table, run, partial, L))}</p>
 {('<p class="hs-sub">' + html.escape(("参与者：" if L == "zh" else "Participants: ") + who["summary"]) + '</p>') if who.get("summary") else ''}
+{finding_block}
 <div class="hs-card">
 <table class="hs-results">
 <thead><tr><th>{T["col_what"]}</th><th>{T["col_people"]}</th><th>{T["col_ai"]}</th><th>{T["col_dir"]}</th></tr></thead>
