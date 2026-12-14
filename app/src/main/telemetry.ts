@@ -204,7 +204,9 @@ async function queueProjectSources(projectDir: string): Promise<void> {
 
 // ---- project ids ----------------------------------------------------------------------
 const projectIds = new Map<string, string>() // id -> absolute dir
-// Ownership for "Download my data" (threat model in telemetry-core.ts createProjectOwnership): registered only by the
+// Threat model: the app's own renderer is trusted, study artifacts/iframes are not; the aim is that in normal use no
+// account sees another account's data on a shared computer or after an account switch (cloud: one sandbox per user).
+// Ownership for "Download my data" (details in telemetry-core.ts createProjectOwnership): registered only by the
 // explicit open (telemetry:projectId) and create flows, bound to the account signed in then; never by projectIdFor
 // lookups or project:read refreshes.
 const ownership = createProjectOwnership({
