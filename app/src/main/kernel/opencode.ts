@@ -221,7 +221,7 @@ export class OpencodeKernel implements Kernel {
     this.provider = opts.provider ?? process.env.HUMANSTUDY_PROVIDER ?? DEFAULT_PROVIDER
     this.model = opts.model ?? process.env.HUMANSTUDY_MODEL ?? DEFAULT_MODEL
     // A saved text-only choice from an older version would leave the assistant unable to read page images.
-    if (this.provider === HOSTED_PROVIDER && textOnly(this.model)) this.model = DEFAULT_MODEL
+    if (this.provider === HOSTED_PROVIDER && process.env.HUMANSTUDY_DEV_KEYS !== '1' && !imageCapable(this.model)) this.model = DEFAULT_MODEL
     let offers: unknown
     try { offers = JSON.parse(process.env.HUMANSTUDY_HOSTED_MODELS ?? '[]') } catch { /* use known models */ }
     this.hostedModels = [...new Set([this.model, BUILD_MODEL,
@@ -779,8 +779,9 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
 
   /** The hosted models the assistant may use: registered in the config and able to see images. */
   private agentModels(): string[] {
-    // The configured model stays usable (a test fixture or a model the server added); the others must be known to see images.
-    return this.hostedModels.filter((id, i) => !textOnly(id) && (i === 0 || imageCapable(id)))
+    // Only models known to see images; the developer path also keeps its configured model (e.g. a test fixture).
+    const dev = process.env.HUMANSTUDY_DEV_KEYS === '1'
+    return this.hostedModels.filter((id, i) => imageCapable(id) || (dev && i === 0 && !textOnly(id)))
   }
 
   private permissionMode(): 'ask' | 'project' {

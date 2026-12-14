@@ -294,8 +294,13 @@ content = JSON.parse(k3.configContent())
 assert.equal(content.model, 'humanstudy/anthropic/claude-haiku-5.5')
 assert.ok(!content.provider.humanstudy.whitelist.some(id => id.startsWith('deepseek/')))
 await k3.dispose()
-// Only models known to see images are offered besides the configured one; a server-added text model is not.
+// A configured model not known to see images is replaced for researchers; the developer path keeps it, undeclared.
+const k5 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'mistralai/mistral-large' })
+assert.equal(JSON.parse(k5.configContent()).model, 'humanstudy/anthropic/claude-haiku-5.5')
+await k5.dispose()
+process.env.HUMANSTUDY_DEV_KEYS = '1'
 const k4 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'mistralai/mistral-large' })
+delete process.env.HUMANSTUDY_DEV_KEYS
 content = JSON.parse(k4.configContent())
 assert.equal(content.provider.humanstudy.models['mistralai/mistral-large'].modalities, undefined)
 assert.ok(!JSON.stringify(content).includes('apiKey'))

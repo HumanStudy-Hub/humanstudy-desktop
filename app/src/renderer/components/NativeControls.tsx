@@ -169,7 +169,7 @@ export function useNativeControls(session: Session, onSettings: () => void, devM
       client: true,
     }] : []),
     ...(catalog?.commands ?? [])
-      .filter((c) => !UI_COMMANDS.some((x) => x.name === c.name))
+      .filter((c) => !UI_COMMANDS.some((x) => x.name === c.name) && (devModels || !['models', 'model', 'variant'].includes(c.name)))
       .map((c) => ({ name: c.name, label: c.name, description: c.description ?? 'OpenCode project command' })),
   ]
   return {
