@@ -26,9 +26,16 @@ import type {
 export const DEFAULT_TITLE = 'New thread'
 const TITLE_MAX = 60
 
+/** A conversation continues only on the model route (hosted, or the researcher's own key for one provider)
+ *  it started on: its history is never sent to another provider. */
+export const ROUTE_CHANGED = "The assistant's model source changed in Settings (your own API key or the hosted model). Start a new conversation to use it; this one stays as it is."
 export interface ThreadHost {
   /** Name of the kernel that would run a new session ("opencode" | "mock"). */
   kernelName(): string
+  /** The model route a new session would use (e.g. "humanstudy", "own:anthropic"). */
+  route?(): string
+  /** The route an existing kernel session started on, when known. */
+  sessionRoute?(sessionId: string): string | undefined
   start(dir: string): Promise<string>
   /** Session id when the kernel still has the session, else null. */
   resume(dir: string, kernelSessionId: string): Promise<string | null>
@@ -313,6 +320,7 @@ export class ThreadManager {
       createdAt: at,
       updatedAt: at,
       kernel: this.host.kernelName(),
+      ...this.routeField(),
       kernelSessionId: sid,
       messages: [],
       usage: { input: 0, output: 0, cost: 0 },
@@ -330,6 +338,7 @@ export class ThreadManager {
       createdAt: at,
       updatedAt: at,
       kernel: this.host.kernelName(),
+      ...this.routeField(),
       kernelSessionId,
       messages: [],
       usage: { input: 0, output: 0, cost: 0 },
@@ -338,10 +347,21 @@ export class ThreadManager {
     return clone(t)
   }
 
+  private routeField(): { route?: string } {
+    const route = this.host.route?.()
+    return route ? { route } : {}
+  }
+
   async resume(dir: string, id: string): Promise<Thread> {
     const t = await this.load(dir, id)
+    // Neither the kernel session nor a replay of the transcript may continue on another route.
+    const now = this.host.route?.()
+    const was = t.route ?? (t.kernelSessionId ? this.host.sessionRoute?.(t.kernelSessionId) : undefined)
+    if (was && now && was !== now) throw new Error(ROUTE_CHANGED)
     let sid: string | null = null
-    if (t.kernelSessionId) sid = await this.host.resume(dir, t.kernelSessionId).catch(() => null)
+    // A lost session starts anew below; a route refusal is never treated as a lost session.
+    if (t.kernelSessionId) sid = await this.host.resume(dir, t.kernelSessionId).catch((e: unknown) => { if (e instanceof Error && e.message === ROUTE_CHANGED) throw e; return null })
+    if (now && !t.route) t.route = now // older conversations adopt the route they resume on
     if (!sid) {
       sid = await this.host.start(dir)
       if (t.messages.length > 0) {
@@ -421,7 +441,7 @@ export class ThreadManager {
       t.messages = messages
     } else {
       const at=this.now()
-      t={id:this.newId('thr'),title,createdAt:at,updatedAt:at,kernel:this.host.kernelName(),kernelSessionId:sessionId,messages,usage:{input:0,output:0,cost:0},titleSource:'kernel'}
+      t={id:this.newId('thr'),title,createdAt:at,updatedAt:at,kernel:this.host.kernelName(),...(this.host.sessionRoute?.(sessionId)?{route:this.host.sessionRoute(sessionId)}:this.routeField()),kernelSessionId:sessionId,messages,usage:{input:0,output:0,cost:0},titleSource:'kernel'}
       this.bind(dir,t)
     }
     this.persist(dir,t,true)

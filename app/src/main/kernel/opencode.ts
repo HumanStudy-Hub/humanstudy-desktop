@@ -1,6 +1,7 @@
 import { nativeRoute, hideCredentials } from './native-api'
 import { relayDescriptor, relaySupported } from '../model-relay'
 import { startRequestTransport } from './request-transport'
+import { isOwnProvider, ownKey, startOwnKeyProxy, type OwnKeyProxy, type OwnProviderId } from './own-keys'
 import { NATIVE_SESSION_MUTATIONS, NATIVE_TURNS, type NativeRequest, type NativeSelection } from '../../shared/native'
 import { validateAnswers, type KernelQuestion } from '../../shared/question'
 // opencode kernel: one `opencode serve` process per project directory, driven over HTTP + SSE.
@@ -125,6 +126,8 @@ interface Server {
   /** Set when this app stopped the process on purpose (dispose, restart), so its exit is not an error. */
   intentional?: boolean
   transport?: Awaited<ReturnType<typeof startRequestTransport>>
+  /** The researcher's own API key: a loopback proxy that adds the key (kernel/own-keys.ts). */
+  ownProxy?: OwnKeyProxy
 }
 
 /** Plain words for an unexpected assistant-process exit. Exported for tests. */
@@ -209,6 +212,8 @@ export class OpencodeKernel implements Kernel {
   private readonly hostedRequests = new Map<string, { ids: string[]; dropped: number }>()
   /** Hosted models the gateway serves in Anthropic's native format (account config `nativeMessages`). */
   private hostedNative: string[]
+  /** Set when the assistant uses the researcher's own key for this provider. */
+  private own?: OwnProviderId
   private readyTimeoutMs: number
   private permission: 'ask' | 'project'
   /** Fixed at construction: whether simulations use the per-run relay (see OpencodeOptions.relay). */
@@ -238,8 +243,18 @@ export class OpencodeKernel implements Kernel {
     let native: unknown
     try { native = JSON.parse(process.env.HUMANSTUDY_HOSTED_NATIVE ?? '[]') } catch { /* not offered */ }
     this.hostedNative = Array.isArray(native) ? native.filter((id): id is string => typeof id === 'string' && imageCapable(id)) : []
-    // Own OpenRouter keys are a developer path only.
+    // Own OpenRouter keys in the environment are a developer path only.
     if (this.provider === 'openrouter' && !(process.env.HUMANSTUDY_DEV_KEYS === '1' && process.env.OPENROUTER_API_KEY)) this.provider = ''
+    // The researcher's own API key, chosen in Settings, wins over hosted access for the assistant; the model is
+    // theirs to choose (empty: the provider's default). Simulations keep using hosted access.
+    const own = opts.provider === undefined ? process.env.HUMANSTUDY_OWN_PROVIDER : undefined
+    if (isOwnProvider(own)) {
+      this.own = own
+      this.provider = own
+      this.model = opts.model ?? process.env.HUMANSTUDY_OWN_MODEL ?? ''
+      // A chosen key that cannot be read fails closed in the proxy (it says to replace the key) rather than
+      // silently moving the conversation to hosted access.
+    }
     this.readyTimeoutMs = opts.readyTimeoutMs ?? 30_000
     this.permission = opts.permission ?? (process.env.HUMANSTUDY_PERMISSION === 'ask' ? 'ask' : 'project')
     this.relay = opts.relay ?? relaySupported()
@@ -407,7 +422,7 @@ export class OpencodeKernel implements Kernel {
     if (s.stopping) throw new Error('Wait for this conversation to stop before starting another turn.')
     if (s.buildLookup) throw new Error('The Build is already checking available models.')
     const selected = s.selection?.model
-    let model = selected ?? (this.provider ? { providerID: this.provider, modelID: this.model } : undefined)
+    let model = selected ?? (this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined)
     if (options?.purpose === 'build' && (selected?.providerID ?? this.provider) === HOSTED_PROVIDER) {
       const lookup = new AbortController()
       s.buildLookup = lookup
@@ -508,13 +523,13 @@ export class OpencodeKernel implements Kernel {
       const hash=createHash('sha256').update(JSON.stringify(history)).digest('hex')
       if(request.input?.previewHash!==hash)throw Error('Review the current conversation before sharing. It may have changed since the preview opened.')
     }
-    const defaults = { providerID: this.provider, modelID: this.model }
+    const defaults = this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined
     const route = nativeRoute(sessionId, request, s.selection ?? {}, defaults)
     const turn = NATIVE_TURNS.has(request.operation)
     if (turn) {
       if (s.stopping) throw new Error('Wait for this conversation to stop before starting another turn.')
       if (s.buildLookup) throw new Error('The Build is already checking available models.')
-      s.turnModel = s.selection?.model ?? (this.provider ? { providerID: this.provider, modelID: this.model } : undefined)
+      s.turnModel = s.selection?.model ?? (this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined)
       s.turnBaseline = new Set(s.roles.keys()); s.inFlight = true; s.awaitingAssistant = true; s.expectUserIdentity = request.operation!=='compact'; s.failed = false
       s.lastActivity = this.clock(); s.lastProbe = 0; s.idleSince = undefined; s.stalled = false
       s.lastAutoReject = undefined
@@ -848,7 +863,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
   }
 
   private configContent(transport?: { baseURL: string; token: string }): string {
-    const model = this.provider ? `${this.provider}/${this.model}` : undefined
+    const model = this.provider && this.model ? `${this.provider}/${this.model}` : undefined
     // The fork bakes in the humanstudy provider, its models and the share/autoupdate/telemetry defaults.
     // Here only what the app decides per run: the chosen model (inline config outranks any config file)
     // and edit/bash approval, which the app answers (user prompt, or auto-approval in the project, see handle()).
@@ -888,6 +903,11 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
           ...(imageCapable(id) ? { attachment: true, modalities: { input: ['text', 'image'], output: ['text'] }, limit: HOSTED_LIMIT } : {}),
           variants: { 'humanstudy-recovery': { reasoningEffort: 'low' } },
         }])) } }
+    }
+    // The researcher's own key: only that provider, reached through the loopback proxy (its token, never the key).
+    if (this.own) {
+      cfg.enabled_providers = [this.own]
+      cfg.provider = { [this.own]: { options: transport ? { baseURL: transport.baseURL, apiKey: transport.token } : {} } }
     }
     // Developer path only (HUMANSTUDY_DEV_KEYS=1): the key stays in the env, opencode substitutes it.
     if (this.provider === 'openrouter' && transport) cfg.provider = { openrouter: { options: { apiKey: transport.token, baseURL: transport.baseURL } } }
@@ -934,7 +954,8 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       // simulation code can read it too; the run confirmation says so (sim.note_key).
       delete env.HUMANSTUDY_RELAY_REQUIRED
       delete env.HUMANSTUDY_RELAY_DESCRIPTOR
-      if (this.provider !== HOSTED_PROVIDER) delete env.HUMANSTUDY_DESKTOP_KEY
+      // Hosted access stays for simulations when the assistant uses the researcher's own key.
+      if (this.provider !== HOSTED_PROVIDER && !this.own) delete env.HUMANSTUDY_DESKTOP_KEY
     }
     return env
   }
@@ -943,7 +964,9 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     if (this.disposed) throw new Error('kernel disposed')
     const port = await freePort()
     const password = randomBytes(24).toString('base64url')
-    const transportKey = this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_DESKTOP_KEY : this.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : undefined
+    const ownProxy = this.own ? await startOwnKeyProxy(this.own) : undefined
+    if (this.disposed) { ownProxy?.close(); throw new Error('kernel disposed') }
+    const transportKey = this.own ? undefined : this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_DESKTOP_KEY : this.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : undefined
     const transport = transportKey ? await startRequestTransport({
       project: dir,
       upstream: this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_HOSTED_BASEURL || 'https://humanstudy-hub.com/api/desktop/v1' : 'https://openrouter.ai/api/v1',
@@ -961,12 +984,12 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
           this.emitter.emit({ sessionId: id, type: 'status', text: 'Preparing source context', detail: 'Full source files are kept locally and can be reopened for verification.' })
       },
     }) : undefined
-    if (this.disposed) { transport?.close(); throw new Error('kernel disposed') }
+    if (this.disposed) { transport?.close(); ownProxy?.close(); throw new Error('kernel disposed') }
     // Packaged Electron pages send file:// as their WebSocket origin. PTY access still
     // requires a single-use ticket issued through the authenticated main process.
     const proc = spawn(this.binary, ['serve', '--port', String(port), '--hostname', '127.0.0.1', '--cors', 'file://'], {
       cwd: dir,
-      env: { ...this.kernelEnv(password, transport), ...(this.relay && process.env.HUMANSTUDY_RELAY_DIR ? { HUMANSTUDY_RELAY_DESCRIPTOR: relayDescriptor(process.env.HUMANSTUDY_RELAY_DIR, dir) } : {}) },
+      env: { ...this.kernelEnv(password, ownProxy ?? transport), ...(this.relay && process.env.HUMANSTUDY_RELAY_DIR ? { HUMANSTUDY_RELAY_DESCRIPTOR: relayDescriptor(process.env.HUMANSTUDY_RELAY_DIR, dir) } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const server: Server = {
@@ -980,6 +1003,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       stderrTail: '',
       eventsOnline: false,
       transport,
+      ownProxy,
     }
     this.live.add(server)
     this.current.set(dir, server)
@@ -989,7 +1013,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     proc.stdout?.on('data', keep)
     proc.stderr?.on('data', keep)
     proc.on('exit', (code, signal) => {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.exited = true
       server.sse.abort()
       this.live.delete(server)
@@ -1010,7 +1034,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       }
     })
     proc.on('error', () => {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.exited = true
     })
 
@@ -1019,11 +1043,19 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       server.connected = this.openEvents(server)
       await server.connected
     } catch (err) {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.intentional = true
       proc.kill('SIGKILL')
       const tail = redact(server.stderrTail).trim().split('\n').slice(-5).join('\n')
       throw new Error(`${(err as Error).message}${tail ? `\nopencode output:\n${tail}` : ''}`)
+    }
+    // An own key without a chosen model: use opencode's default model for that provider, so every turn names a real model.
+    if (this.own && !this.model) {
+      try {
+        const info = await (await this.request(server, 'GET', '/provider')).json() as { default?: Record<string, unknown> }
+        const id = info.default?.[this.own]
+        if (typeof id === 'string' && id) this.model = id
+      } catch { /* opencode then chooses its own default */ }
     }
     return server
   }
@@ -1049,7 +1081,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
   private killAll(sig: NodeJS.Signals): void {
     for (const srv of this.live) {
       srv.intentional = true
-      srv.transport?.close()
+      srv.transport?.close(); srv.ownProxy?.close()
       srv.sse.abort()
       if (!srv.exited) srv.proc.kill(sig)
     }
@@ -1684,6 +1716,7 @@ function redact(s: string): string {
   return s
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
     .replace(/\b(sk|pk|rk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
     .replace(/("?(?:api[_-]?key|apiKey|password|token|secret)"?\s*[:=]\s*)"?[^"\s,}]+"?/gi, '$1[redacted]')
 }
 

@@ -1,27 +1,36 @@
 // Provider API keys, encrypted with Electron safeStorage (OS keychain) and stored as base64
 // ciphertext in userData/credentials.json. Keys are never logged or sent to the renderer.
+// The assistant reaches them only through the loopback proxy in kernel/own-keys.ts; they are put into
+// process.env (where the agent's shell could read them) only on the developer path (HUMANSTUDY_DEV_KEYS=1).
 import { app, safeStorage } from 'electron'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ProviderStatus } from '../preload/types'
+import { setOwnKeyResolver } from './kernel/own-keys'
 
 type ProviderId = ProviderStatus['id']
 const PROVIDERS: Array<{ id: ProviderId; label: string; env: string }> = [
-  { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY' },
   { id: 'anthropic', label: 'Anthropic', env: 'ANTHROPIC_API_KEY' },
-  { id: 'deepseek', label: 'DeepSeek', env: 'DEEPSEEK_API_KEY' },
+  { id: 'openai', label: 'OpenAI', env: 'OPENAI_API_KEY' },
+  { id: 'google', label: 'Google Gemini', env: 'GOOGLE_GENERATIVE_AI_API_KEY' },
+  { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY' },
 ]
+const devKeys = (): boolean => process.env.HUMANSTUDY_DEV_KEYS === '1'
 
 const file = (): string => join(app.getPath('userData'), 'credentials.json')
 // Values inherited from the launching shell, restored when a stored key is removed.
 const inherited: Partial<Record<string, string>> = {}
 for (const p of PROVIDERS) if (process.env[p.env]) inherited[p.env] = process.env[p.env]
 
-function readStore(): Partial<Record<ProviderId, string>> {
+/** The stored ciphertexts; null when the file exists but cannot be read (then every key fails closed). */
+function readStore(): Partial<Record<ProviderId, string>> | null {
+  let text: string
+  try { text = readFileSync(file(), 'utf8') } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null }
   try {
-    return JSON.parse(readFileSync(file(), 'utf8')) as Partial<Record<ProviderId, string>>
+    const v = JSON.parse(text) as unknown
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Partial<Record<ProviderId, string>> : null
   } catch {
-    return {}
+    return null
   }
 }
 
@@ -33,14 +42,26 @@ function decrypt(b64: string): string | null {
   }
 }
 
-/** Puts stored keys into process.env so kernels spawned afterwards pick them up. */
-export function applyCredentials(): void {
+/** The stored key for one provider (or one inherited from the launching shell), decrypted on demand. */
+export function storedKey(id: ProviderId): string | undefined {
+  const p = PROVIDERS.find((x) => x.id === id)
+  if (!p) return undefined
   const store = readStore()
+  if (!store) return undefined
+  const enc = store[id]
+  // A saved key that cannot be read fails closed (the proxy asks to replace it); never a different credential.
+  if (enc) return (safeStorage.isEncryptionAvailable() ? decrypt(enc) : null) || undefined
+  return inherited[p.env] || undefined
+}
+setOwnKeyResolver((id) => storedKey(id))
+
+/** Developer path only: puts stored keys into process.env so kernels spawned afterwards pick them up.
+ *  Otherwise a stored key never enters the environment the assistant's shell inherits. */
+export function applyCredentials(): void {
   for (const p of PROVIDERS) {
-    const enc = store[p.id]
-    const key = enc && safeStorage.isEncryptionAvailable() ? decrypt(enc) : null
+    // The developer path has only ever used OpenRouter from the environment; researchers' other keys stay out of it.
+    const key = devKeys() && p.id === 'openrouter' ? storedKey(p.id) : undefined
     if (key) process.env[p.env] = key
-    else if (inherited[p.env]) process.env[p.env] = inherited[p.env]
     else delete process.env[p.env]
   }
 }
@@ -50,13 +71,14 @@ export function providers(): ProviderStatus[] {
   return PROVIDERS.map((p) => ({
     id: p.id,
     label: p.label,
-    configured: Boolean(store[p.id]) || Boolean(inherited[p.env]),
+    configured: store ? Boolean(store[p.id]) || Boolean(inherited[p.env]) : false,
   }))
 }
 
 export function setKey(id: ProviderId, key: string): ProviderStatus[] {
   if (!PROVIDERS.some((p) => p.id === id)) throw new Error(`unknown provider ${String(id)}`)
-  const store = readStore()
+  // An unreadable file is replaced only by a new key (its other keys are lost; they could not be read anyway).
+  const store = readStore() ?? {}
   const trimmed = (key ?? '').trim()
   if (trimmed) {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is not available')
