@@ -487,7 +487,9 @@ export function SimulationPanel(props: Props) {
 
 /** A blocked group's reason without the gap label the agent appends for itself, e.g. "(source_unavailable)". */
 function armWhy(why: string): string {
-  return why.replace(/\s*\((?:source_unavailable|not_reported)\)(?=[.;,]?\s*$)/, '').trim()
+  const plain = why.replace(/\s*\((?:source_unavailable|not_reported)\)(?=[.;,]?\s*$)/, '').trim()
+  // Never strip the only explanation there is.
+  return /[\p{L}\p{N}]/u.test(plain) ? plain : why.trim()
 }
 
 function problemText(p: PackageProblem): string {

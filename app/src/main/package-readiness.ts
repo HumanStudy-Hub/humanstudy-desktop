@@ -267,7 +267,7 @@ async function protocolRouteReadiness(projectDir: string, execute = true): Promi
     let blocked: BlockedArm[] = []
     try {
       const arms = JSON.parse(await readFile(join(projectDir, 'protocol.json'), 'utf8')).arms
-      blocked = (Array.isArray(arms) ? arms : []).filter(a => a?.runnable === false && typeof a.why === 'string' && a.why.trim())
+      blocked = (Array.isArray(arms) ? arms : []).filter(a => a?.runnable === false && typeof a.why === 'string')
         .map(a => ({ id: String(a.id ?? ''), why: a.why as string }))
       if (blocked.length) why = blocked.map(a => `${a.id}: ${a.why}`).join('\n')
     } catch { /* the protocol checker reports invalid files */ }
