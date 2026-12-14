@@ -123,16 +123,37 @@ export function fitRequest(raw: string, project: string, budget: RequestBudget =
   // Large historical tool results can also exceed a byte budget. Preserve the complete text,
   // including its last character, and leave explicit read-back instructions. Never edit prompts,
   // assistant decisions, tool call IDs/arguments, or the latest tool result.
-  const lastTool = messages.reduce((last, message, index) => message.role === 'tool' ? index : last, -1)
+  // Anthropic Messages (native route): tool results are user messages with tool_result blocks.
+  const isToolResult = (message: Json) => message.role === 'tool' || (Array.isArray(message.content) && message.content.some((p: Json) => p?.type === 'tool_result'))
+  const lastTool = messages.reduce((last, message, index) => isToolResult(message) ? index : last, -1)
   for (let index = 0; index < lastTool; index++) {
     const message = messages[index]
-    if (message.role !== 'tool' || typeof message.content !== 'string' || Buffer.byteLength(message.content) < 64_000) continue
-    const path = archive(project, Buffer.from(message.content, 'utf8'), '.txt')
-    const replacement = `[Complete tool result retained at ${path} (relative to the project folder). Read this file in ranges as needed; no source text has been truncated or summarized.]`
-    bytes += size(replacement) - size(message.content)
-    message.content = replacement
-    archived++
-    if (bytes <= trigger) return { body: JSON.stringify(body), archived }
+    const retain = (text: string) => {
+      const path = archive(project, Buffer.from(text, 'utf8'), '.txt')
+      return `[Complete tool result retained at ${path} (relative to the project folder). Read this file in ranges as needed; no source text has been truncated or summarized.]`
+    }
+    if (message.role === 'tool' && typeof message.content === 'string' && Buffer.byteLength(message.content) >= 64_000) {
+      const replacement = retain(message.content)
+      bytes += size(replacement) - size(message.content)
+      message.content = replacement
+      archived++
+      if (bytes <= trigger) return { body: JSON.stringify(body), archived }
+      continue
+    }
+    if (message.role === 'tool' || !Array.isArray(message.content)) continue
+    // Native tool_result blocks: their string content or their text blocks. Ids and order never change.
+    for (const part of message.content) {
+      if (part?.type !== 'tool_result') continue
+      if (typeof part.content === 'string' && Buffer.byteLength(part.content) >= 64_000) {
+        const replacement = retain(part.content)
+        bytes += size(replacement) - size(part.content); part.content = replacement; archived++
+      } else if (Array.isArray(part.content)) for (const inner of part.content) {
+        if (inner?.type !== 'text' || typeof inner.text !== 'string' || Buffer.byteLength(inner.text) < 64_000) continue
+        const replacement = retain(inner.text)
+        bytes += size(replacement) - size(inner.text); inner.text = replacement; archived++
+      }
+      if (bytes <= trigger) return { body: JSON.stringify(body), archived }
+    }
   }
   throw new Error('The model request still exceeds the transport limit after preserving attachments locally. Read source files in page ranges or smaller crops, or compact the conversation. Saved files and native history are unchanged.')
 }
@@ -141,7 +162,7 @@ function payloadError(status: number, headers: Headers, text: string): boolean {
   return status === 413 && (headers.get('x-vercel-error') === 'FUNCTION_PAYLOAD_TOO_LARGE' || /request (?:entity )?too large|payload too large|FUNCTION_PAYLOAD_TOO_LARGE/i.test(text))
 }
 
-export async function startRequestTransport(options: { project: string; upstream: string; key: string; bypass?: string; onAdjust?: (count: number) => void; onRequest?: (hostedRequestId: string) => void }) {
+export async function startRequestTransport(options: { project: string; upstream: string; key: string; bypass?: string; onAdjust?: (count: number) => void; onRequest?: (hostedRequestId: string, sessionId: string) => void }) {
   const upstream = options.upstream.replace(/\/$/, '')
   const upstreamHeaders = { authorization: `Bearer ${options.key}`, ...(options.bypass ? { 'x-vercel-protection-bypass': options.bypass } : {}) }
   const token = randomBytes(24).toString('base64url')
@@ -203,7 +224,11 @@ export async function startRequestTransport(options: { project: string; upstream
       }
       // The gateway's reservation id links this call to its settled cost (research data: hosted request IDs).
       const hostedId = response.headers.get('x-humanstudy-request-id')
-      if (hostedId && /^[0-9a-f-]{36}$/i.test(hostedId)) { try { options.onRequest?.(hostedId) } catch { /* research data must never break a request */ } }
+      // Linked to its conversation by opencode's own session header (a subagent's call to its parent conversation).
+      const session = String(req.headers['x-opencode-parent-session-id'] ?? req.headers['x-opencode-session-id'] ?? '')
+      if (response.ok && hostedId && /^[0-9a-f-]{36}$/i.test(hostedId) && /^[\w-]{1,128}$/.test(session)) {
+        try { options.onRequest?.(hostedId, session) } catch { /* research data must never break a request */ }
+      }
       const headers: Record<string, string> = { 'content-type': response.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-store' }
       for (const name of ['retry-after', 'x-request-id', 'x-vercel-id']) {
         const value = response.headers.get(name)

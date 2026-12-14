@@ -205,7 +205,7 @@ export class OpencodeKernel implements Kernel {
   private provider: string
   private model: string
   private hostedModels: string[]
-  /** Gateway request ids not yet reported, per project folder; attached to the next usage report there. */
+  /** Gateway request ids not yet reported, per conversation (opencode session); attached to its next usage report. */
   private readonly hostedRequests = new Map<string, string[]>()
   /** Hosted models the gateway serves in Anthropic's native format (account config `nativeMessages`). */
   private hostedNative: string[]
@@ -789,10 +789,10 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     }).finally(() => this.autoReplies.delete(perm.id))
   }
 
-  private takeHostedRequests(dir: string): { hosted_request_ids?: string[] } {
-    const ids = this.hostedRequests.get(dir)
+  private takeHostedRequests(sessionId: string): { hosted_request_ids?: string[] } {
+    const ids = this.hostedRequests.get(sessionId)
     if (!ids?.length) return {}
-    this.hostedRequests.delete(dir)
+    this.hostedRequests.delete(sessionId)
     return { hosted_request_ids: ids }
   }
 
@@ -947,10 +947,11 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       upstream: this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_HOSTED_BASEURL || 'https://humanstudy-hub.com/api/desktop/v1' : 'https://openrouter.ai/api/v1',
       key: transportKey,
       bypass: this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_SERVER_BYPASS : undefined,
-      onRequest: id => {
-        const ids = this.hostedRequests.get(dir) ?? []
+      onRequest: (id, session) => {
+        const ids = this.hostedRequests.get(session) ?? []
         ids.push(id)
-        this.hostedRequests.set(dir, ids.slice(-50))
+        // Bounded; an overflow is counted rather than silently lost.
+        this.hostedRequests.set(session, ids.length > 200 ? ids.slice(-200) : ids)
       },
       onAdjust: () => {
         for (const [id, state] of this.sessions) if (state.server.dir === dir && state.inFlight)
@@ -1327,7 +1328,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
               cache_write: Number(t.cache?.write) || 0,
               ...(typeof info.modelID === 'string' && info.modelID ? { model: info.modelID } : {}),
               // The calls since the previous report in this folder (normally this message's one call).
-              ...(this.takeHostedRequests(s.server.dir)),
+              ...(this.takeHostedRequests(sessionId)),
             },
           })
         }

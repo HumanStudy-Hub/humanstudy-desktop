@@ -41,15 +41,27 @@ try {
   assert.equal(nestedOut.messages[0].content[0].content[0].type, 'text')
   assert.equal(nestedOut.messages[1].content[0].content[0].type, 'image')
 
+  // A long native tool result (string or text blocks) is kept locally in full when the body is too large.
+  const longText = '证据'.repeat(700_000) + 'END'
+  const textNative = JSON.stringify({ messages: [
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old', content: [{ type: 'text', text: longText }] }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'new', content: 'latest' }] }] })
+  const textOut = JSON.parse(fitRequest(textNative, root).body)
+  assert.match(textOut.messages[0].content[0].content[0].text, /Complete tool result retained/)
+  assert.equal(textOut.messages[0].content[0].tool_use_id, 'old')
+  assert.ok(readdirSync(archive).some(f => f.endsWith('.txt') && readFileSync(join(archive, f), 'utf8') === longText))
+
   // /v1/messages is forwarded to <upstream>/messages, with the key in x-api-key accepted locally.
   const seen = []
-  const upstream = createServer((req, res) => { let n = 0; req.on('data', c => { n += c.length }); req.on('end', () => { seen.push({ url: req.url, auth: req.headers.authorization, bytes: n }); res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n') }) })
+  const upstream = createServer((req, res) => { let n = 0; req.on('data', c => { n += c.length }); req.on('end', () => { seen.push({ url: req.url, auth: req.headers.authorization, bytes: n }); res.writeHead(200, { 'content-type': 'text/event-stream', 'x-humanstudy-request-id': '11111111-2222-4333-8444-555555555555' }); res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n') }) })
   await new Promise(r => upstream.listen(0, '127.0.0.1', r))
-  const transport = await startRequestTransport({ project: root, upstream: `http://127.0.0.1:${upstream.address().port}/v1`, key: 'upstream-key' })
+  const linked = []
+  const transport = await startRequestTransport({ project: root, upstream: `http://127.0.0.1:${upstream.address().port}/v1`, key: 'upstream-key', onRequest: (id, session) => linked.push([id, session]) })
   try {
     const post = (path, headers, body = '{"messages":[]}') => fetch(transport.baseURL + path, { method: 'POST', headers, body })
-    const ok = await post('/messages', { 'x-api-key': transport.token })
+    const ok = await post('/messages', { 'x-api-key': transport.token, 'x-opencode-session-id': 'ses_child', 'x-opencode-parent-session-id': 'ses_parent' })
     assert.equal(ok.status, 200)
+    assert.deepEqual(linked, [['11111111-2222-4333-8444-555555555555', 'ses_parent']], 'a call is linked to its conversation (a subagent to its parent)')
     assert.match(await ok.text(), /message_stop/)
     assert.deepEqual(seen.map(s => [s.url, s.auth]), [['/v1/messages', 'Bearer upstream-key']])
     assert.equal((await post('/messages', { 'x-api-key': 'wrong' })).status, 401)

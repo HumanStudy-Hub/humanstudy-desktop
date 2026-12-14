@@ -108,5 +108,5 @@ export function applyAccount(): string {
     process.env.HUMANSTUDY_MODEL = settings.model
   }
   const keyId = hosted ? createHash('sha256').update(hosted.key).digest('hex').slice(0, 12) : ''
-  return hosted ? `hosted|${hosted.model}|${hosted.models.join(',')}|${keyId}` : `${process.env.HUMANSTUDY_PROVIDER || 'none'}|${settings.model}`
+  return hosted ? `hosted|${hosted.model}|${hosted.models.join(',')}|native:${[...hosted.native].sort().join(',')}|${keyId}` : `${process.env.HUMANSTUDY_PROVIDER || 'none'}|${settings.model}`
 }
