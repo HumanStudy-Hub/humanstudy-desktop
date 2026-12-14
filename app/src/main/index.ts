@@ -203,7 +203,16 @@ function rememberRoute(id: string, route: string): void {
   try { writeFileSync(routesFile(), JSON.stringify(all), { mode: 0o600 }) } catch { /* in memory still guards this run */ }
 }
 const currentRoute = (): string => process.env.HUMANSTUDY_OWN_PROVIDER ? `own:${process.env.HUMANSTUDY_OWN_PROVIDER}` : process.env.HUMANSTUDY_PROVIDER || 'none'
+/** Sessions refused because their transcript belongs to another route (native open with a lost route index). */
+const refusedSessions = new Set<string>()
+function forgetRoute(id: string): void {
+  const all = routes()
+  if (!(id in all)) return
+  delete all[id]
+  try { writeFileSync(routesFile(), JSON.stringify(all), { mode: 0o600 }) } catch { /* in memory still guards this run */ }
+}
 function assertSameRoute(id: string): void {
+  if (refusedSessions.has(id)) throw new Error(ROUTE_CHANGED)
   syncAccess()
   // Both the route the conversation started on and the route of the kernel it is bound to must be the current one.
   const now = currentRoute()
@@ -1442,11 +1451,16 @@ app.whenReady().then(() => {
     if(request.operation==='select'){threads().rememberSelection(sid,result as NativeSelection);telemetry.track('agent.configuration',{metadata:result as Record<string,unknown>})}
     if(['open','fork','undo','redo'].includes(request.operation)){
       const next=['open','fork'].includes(request.operation)?(result as {id:string}).id:sid
+      let addedRoute:string|undefined
       const current=await k.native(next,{operation:'session'}) as {title:string;directory:string;revert?:{messageID:string}}
       const history=await k.native(next,{operation:'history'}) as any[]
       const dir=ownedPath(k.directory?.(next)??current.directory)
-      if(['open','fork'].includes(request.operation)){const was=routes()[request.operation==='open'?next:sid],kr=kernelRoute.get(k);if(was&&kr&&was!==kr)throw new Error(ROUTE_CHANGED);sessionKernel.set(next,k);if(!routes()[next])rememberRoute(next,routes()[sid]??kernelRoute.get(k)??currentRoute());sessionProject.set(next,dir);paperBuilds.bind(next,dir);notify.noteSession(next,dir);telemetry.trackSessionStart(next,dir,kernelName(k),Date.now())}
-      const thread=await threads().fromNative(dir,next,nativeMessages(history,current.revert?.messageID),current.title,!['open','fork'].includes(request.operation))
+      if(['open','fork'].includes(request.operation)){const was=routes()[request.operation==='open'?next:sid],kr=kernelRoute.get(k);if(was&&kr&&was!==kr)throw new Error(ROUTE_CHANGED);sessionKernel.set(next,k);if(!routes()[next]){rememberRoute(next,routes()[sid]??kernelRoute.get(k)??currentRoute());addedRoute=next};sessionProject.set(next,dir);paperBuilds.bind(next,dir);notify.noteSession(next,dir);telemetry.trackSessionStart(next,dir,kernelName(k),Date.now())}
+      // The transcript's own route decides; a refused open leaves no registration that a later send could use.
+      const thread=await threads().fromNative(dir,next,nativeMessages(history,current.revert?.messageID),current.title,!['open','fork'].includes(request.operation)).catch((e:unknown)=>{
+        if(e instanceof Error&&e.message===ROUTE_CHANGED&&['open','fork'].includes(request.operation)){refusedSessions.add(next);sessionKernel.delete(next);sessionProject.delete(next);if(addedRoute===next)forgetRoute(next)}
+        throw e
+      })
       if(request.operation==='fork'){
         const catalog=await k.native(next,{operation:'catalog'}) as {selection:NativeSelection}
         threads().rememberSelection(next,catalog.selection)
