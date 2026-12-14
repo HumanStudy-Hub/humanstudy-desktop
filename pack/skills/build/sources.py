@@ -169,8 +169,13 @@ def record(root, rel, old):
     entry = dict(old or {})
     digest = sha256(path)
     # A licence was recorded for the file with the old hash: a different file at this path inherits none of it (the
-    # caller passes the new file's licence explicitly, or a printed licence is read from it again).
-    if isinstance(old, dict) and old.get("sha256") and old.get("sha256") != digest:
+    # caller passes the new file's licence explicitly, or a printed licence is read from it again). Only a valid
+    # previous hash equal to the new one (any case) keeps it; a missing-but-present or malformed one counts as
+    # changed. Privacy designations are never dropped: "private" stays, and a researcher-supplied licence stays.
+    prev = old.get("sha256") if isinstance(old, dict) else None
+    same = isinstance(prev, str) and re.fullmatch(r"[0-9a-fA-F]{64}", prev) is not None and prev.lower() == digest
+    researcher = str(entry.get("license") or "").strip().lower() == RESEARCHER_LICENSE
+    if isinstance(old, dict) and "sha256" in old and not same and not researcher:
         for key in LICENCE_KEYS:
             entry.pop(key, None)
         entry["licenseNote"] = CHANGED_NOTE

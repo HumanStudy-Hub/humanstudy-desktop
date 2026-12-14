@@ -34,6 +34,31 @@ class Record(unittest.TestCase):
         self.assertEqual(again["licenseNote"], sources.CHANGED_NOTE)
         self.assertNotEqual(again["sha256"], first["sha256"])
 
+    def test_a_malformed_previous_hash_counts_as_changed(self):
+        for bad in (None, False, 0, "", [], {}, "123", "z" * 64):
+            first = sources.record(self.root, self.rel, None)
+            first.update(license="MIT", sha256=bad)
+            again = sources.record(self.root, self.rel, first)
+            self.assertEqual(again["license"], "unknown", repr(bad))
+            self.assertEqual(again["licenseNote"], sources.CHANGED_NOTE)
+
+    def test_an_uppercase_matching_hash_is_the_same_file(self):
+        first = sources.record(self.root, self.rel, None)
+        first.update(license="MIT", sha256=first["sha256"].upper())
+        self.assertEqual(sources.record(self.root, self.rel, first)["license"], "MIT")
+
+    def test_privacy_designations_survive_a_changed_file(self):
+        first = sources.record(self.root, self.rel, None)
+        first.update(license="Researcher-Supplied", licenseEvidence="the researcher's own", private=True)
+        (self.root / self.rel).write_text("changed\n", "utf-8")
+        again = sources.record(self.root, self.rel, first)
+        self.assertEqual(again["license"], "Researcher-Supplied")
+        self.assertIs(again["private"], True)
+        first.update(license="MIT")
+        again = sources.record(self.root, self.rel, first)
+        self.assertEqual(again["license"], "unknown")
+        self.assertIs(again["private"], True, "the private flag stays even when an open licence is reset")
+
     def test_an_explicit_licence_for_the_new_file_applies(self):
         (self.root / "sources" / "SOURCE.json").write_text(json.dumps({"files": [
             {"path": self.rel, "sha256": "0" * 64, "license": "MIT"}]}), "utf-8")
