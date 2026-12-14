@@ -238,6 +238,26 @@ class Archive(unittest.TestCase):
             os.unlink(str(self.folder / name))
         self.assertEqual(self.run_check()[0], 0)
 
+    # Codex round 4: a second page title after a section, and folders at page-file names.
+    def test_concatenated_pages_are_refused(self):
+        self.write("page-002.md", PAGE + "\n# Page 3 · paper\npdf-sha256: %s\n\n## More [text-layer]\nx\n" % SHA[:12])
+        self.write("page-002.second.md", SECOND)
+        code, out, index = self.run_check(strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("one page per file", out)
+        self.assertEqual(index["pages"]["2"]["verbatim"][0]["state"], "unconfirmed")
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND + "\n# Notes\nanything\n")
+        self.assertEqual(self.run_check()[2]["pages"]["2"]["verbatim"][0]["state"], "unconfirmed")
+
+    def test_folder_at_a_page_name_and_its_orphan_second_reading(self):
+        (self.folder / "page-004.md").mkdir()
+        self.write("page-004.second.md", SECOND.replace("# Page 2", "# Page 4"))
+        code, out, _ = self.run_check(strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("not a regular file", out)
+        self.assertIn("without a first reading of page 4", out)
+
     # Codex round 3: a plan.json that is not a plan never crashes.
     def test_plan_that_is_not_a_plan(self):
         (self.folder / "plan.json").write_text("[]", "utf-8")

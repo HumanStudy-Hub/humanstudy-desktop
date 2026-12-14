@@ -374,6 +374,11 @@ def parse_page(text):
         fields["page"], fields["source"] = int(title.group(1)), title.group(2)
     current = None
     for line in lines[1:]:
+        if TITLE_RE.match(line) or re.match(r"^#\s", line):
+            # One page per file: a second page title (or any level-1 heading) anywhere is refused, also after a section.
+            errors.append("a second '# Page' title line (or another level-1 heading): one page per file")
+            current = None
+            continue
         if line.startswith("## "):
             m = HEADING_RE.match(line)
             if not m or m.group(2) not in TAGS:
@@ -384,8 +389,6 @@ def parse_page(text):
             sections.append(current)
         elif current is not None:
             current[2].append(line)
-        elif TITLE_RE.match(line):
-            errors.append("a second '# Page' title line")
         else:
             m = FIELD_RE.match(line)
             if m:
@@ -465,16 +468,23 @@ def check(source, strict=False):
             continue
         m = PAGE_NAME_RE.fullmatch(path.name)
         prel = path.relative_to(root)
+        if path.is_symlink() or not path.is_file():
+            problems.append("%s: not a regular file (page files are plain files, never folders or links)" % prel)
+            if m and int(m.group(1)) in planned and not m.group(2):
+                stale.append(int(m.group(1)))
+            continue
         if not m or path.name != page_file(source, int(m.group(1)), bool(m.group(2))).name:
             problems.append("%s: not part of the archive (files here: plan.json, index.json, page-NNN.md, "
                             "page-NNN.second.md)" % prel)
         elif int(m.group(1)) not in planned:
             problems.append("%s: page %s is not in this PDF's plan (stale)" % (prel, int(m.group(1))))
             stale.append(int(m.group(1)))
-        elif m.group(2) and not (root / page_file(source, int(m.group(1)))).exists():
+        elif m.group(2) and not (root / page_file(source, int(m.group(1)))).is_file():
             problems.append("%s: a second reading without a first reading of page %s" % (prel, int(m.group(1))))
     for page, entry in sorted(planned.items()):
         path = root / page_file(source, page)
+        if path.exists() and not path.is_file():
+            continue   # reported above (not a regular file)
         if not path.is_file() and not path.is_symlink():
             if entry.get("priority") == "now":
                 pending.append(page)
