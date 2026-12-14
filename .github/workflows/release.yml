@@ -75,9 +75,12 @@ jobs:
         run: "& ../scripts/smoke_windows_installer.ps1"
 
   # Attach the browser payload from the same tag, without publishing the release or updating /try.
+  # It waits for the build jobs only so the draft exists, not for their success: the macOS job produces no file
+  # without signing secrets and was repeatedly cancelled after queueing for a macOS runner, which skipped this job
+  # (0.8.11, 0.8.12). The draft check below still requires a draft to attach to. web-assets.yml rebuilds it for a tag.
   web:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -106,6 +109,8 @@ jobs:
           sha256sum "humanstudy-web-$version.tgz" > "humanstudy-web-$version.tgz.sha256"
       - name: Attach browser assets to the existing draft
         run: |
+          # The Windows job creates the draft; give it a few minutes if it is still uploading.
+          for i in $(seq 1 30); do gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break; sleep 20; done
           test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
           version="$(node -p 'require("./package.json").version')"
           gh release upload "$GITHUB_REF_NAME" "dist/humanstudy-web-$version.tgz" "dist/humanstudy-web-$version.tgz.sha256" "dist/humanstudy-web-$version.manifest.json" --clobber
