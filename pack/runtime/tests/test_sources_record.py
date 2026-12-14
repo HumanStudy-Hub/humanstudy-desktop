@@ -74,8 +74,12 @@ class Record(unittest.TestCase):
     def build_with(self, records):
         (self.root / "sources" / "SOURCE.json").write_text(json.dumps({"files": records}), "utf-8")
         data = sources.build(self.root)
-        entries = [f for f in data["files"] if sources.norm_rel(f["path"]) == self.rel]
-        self.assertEqual(len(entries), 1, "duplicates collapse into one canonical record")
+        # one canonical record (written by refresh: it has bytes); designated input records are also kept verbatim
+        entries = [f for f in data["files"] if isinstance(f.get("path"), str) and sources.norm_rel(f["path"]) == self.rel and "bytes" in f]
+        self.assertEqual(len(entries), 1, "one canonical record")
+        for r in records:
+            if sources._designated(r):
+                self.assertIn(r, data["files"], "a designated record is kept verbatim")
         return entries[0]
 
     def test_privacy_recorded_under_another_spelling_is_kept(self):
@@ -104,7 +108,7 @@ class Record(unittest.TestCase):
         (self.root / "sources" / "SOURCE.json").write_text(json.dumps({"files": [
             {"path": "sources/cafe\u0301.csv", "private": True}, {"path": nfc, "sha256": sha, "license": "MIT"}]}), "utf-8")
         data = sources.build(self.root)
-        entries = [f for f in data["files"] if sources.nkey(f["path"]) == sources.nkey(nfc)]
+        entries = [f for f in data["files"] if f.get("path") == nfc and "bytes" in f]
         self.assertEqual(len(entries), 1)
         self.assertIs(entries[0]["private"], True)
 

@@ -160,8 +160,9 @@ def source_files(root, program):
     for rel in out:
         # an absolute evidence path (inside the project, checked by inside()) is kept as given: stripping its leading
         # '/' would make it a different, relative path
+        # distinct names on disk stay distinct (no NFC or case merge): the key is the normalised path as found
         key, keep = (("abs:" + Path(rel).as_posix(), Path(rel).as_posix()) if Path(rel).is_absolute()
-                     else (nkey(rel), norm_rel(rel)))
+                     else (norm_rel(rel), norm_rel(rel)))
         if keep and key not in seen:
             seen[key] = keep
     return list(seen.values())
@@ -193,6 +194,11 @@ def nkey(rel):
 def pkey(rel):
     """The key privacy designations match on: nkey, case-folded (a case-insensitive disk opens either spelling)."""
     return nkey(rel).casefold()
+
+
+def _designated(f):
+    """True for a record that carries a privacy designation: private: true or a researcher-supplied licence."""
+    return f.get("private") is True or str(f.get("license") or "").strip().lower() == RESEARCHER_LICENSE
 
 
 def _sha_key(value):
@@ -230,15 +236,18 @@ def build(root, licenses=None, evidence=None, extra=None):
     root = Path(root).resolve()
     program = load(root / "program.json") or {}
     old = load(root / NAME) or {}
-    records = [f for f in old.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)]
-    # One canonical record per file: the last record whose normalised path (norm_rel + NFC) is the file's.
-    known = {nkey(f["path"]): f for f in records}
-    # Privacy designations from EVERY record of the file are carried into the refreshed record: any spelling of its
-    # path (NFC, any case), earlier duplicates, and any record (even of a path that no longer exists) of the same
-    # content (sha256). A refresh never makes a private file look public.
+    # INVARIANT: a refresh is privacy-monotone. Every input record carrying a privacy designation (private: true or
+    # a researcher-supplied licence; any path form, any or no path, any sha256) is kept verbatim in the output, beside
+    # the canonical records written for the current files; only records without a designation are deduplicated or
+    # dropped. Canonical records also take over designations by path (NFC, case-folded) and by content (sha256).
+    entries = [f for f in old.get("files") or [] if isinstance(f, dict)]
+    designated = [f for f in entries if _designated(f)]
+    records = [f for f in entries if isinstance(f.get("path"), str)]
+    # One canonical record per file: the last record whose normalised path (norm_rel, as on disk) is the file's.
+    known = {norm_rel(f["path"]): f for f in records}
     privacy, by_hash = {}, {}
-    for f in records:
-        marks = [privacy.setdefault(pkey(f["path"]), {})]
+    for f in entries:
+        marks = [privacy.setdefault(pkey(f["path"]), {})] if isinstance(f.get("path"), str) else []
         if _sha_key(f.get("sha256")):
             marks.append(by_hash.setdefault(_sha_key(f.get("sha256")), {}))
         for mark in marks:
@@ -248,10 +257,10 @@ def build(root, licenses=None, evidence=None, extra=None):
                 mark["researcher"] = f.get("licenseEvidence") or mark.get("researcher") or ""
     paper = norm_rel(paper_name(root, program) or "")
     if isinstance(old.get("pdf"), dict) and old["pdf"].get("filename"):
-        known.setdefault(nkey(old["pdf"]["filename"]), {k: v for k, v in old["pdf"].items() if k in ("license", "licenseEvidence", "sha256")})
+        known.setdefault(norm_rel(old["pdf"]["filename"]), {k: v for k, v in old["pdf"].items() if k in ("license", "licenseEvidence", "sha256")})
     files = []
     for rel in source_files(root, program):
-        entry = record(root, rel, known.get(nkey(rel)))
+        entry = record(root, rel, known.get(norm_rel(rel)))
         mark = dict(privacy.get(pkey(rel), {}))
         for k, v in by_hash.get(entry["sha256"], {}).items():
             mark.setdefault(k, v)
@@ -264,16 +273,19 @@ def build(root, licenses=None, evidence=None, extra=None):
             entry.pop("licenseNote", None)
         files.append(entry)
     for f in files:
-        if f.get("license") in (None, "", "unknown") and f["path"].lower().endswith(".pdf"):
+        if f.get("private") is True and f.get("license") in (None, "", "unknown"):
+            pass   # a private file's licence is never read and applied from the PDF
+        elif f.get("license") in (None, "", "unknown") and f["path"].lower().endswith(".pdf"):
             printed = printed_license(root / f["path"])
             if printed:
                 f["license"], f["licenseEvidence"] = printed
         given = {nkey(k): v for k, v in (licenses or {}).items()}
         if nkey(f["path"]) in given:
-            if f["path"].lower().startswith(RESEARCHER_DIR) or str(f.get("license") or "").strip().lower() == RESEARCHER_LICENSE:
+            if f["path"].lower().startswith(RESEARCHER_DIR) or str(f.get("license") or "").strip().lower() == RESEARCHER_LICENSE \
+                    or f.get("private") is True:
                 # A privacy designation wins over an explicit licence: it is kept, the request is recorded beside it.
                 f["licenseRequested"] = given[nkey(f["path"])]
-                print("note: %s is researcher-supplied; the licence %r was recorded as licenseRequested, not applied"
+                print("note: %s is private or researcher-supplied; the licence %r was recorded as licenseRequested, not applied"
                       % (f["path"], given[nkey(f["path"])]), file=sys.stderr)
             else:
                 f["license"] = given[nkey(f["path"])]
@@ -301,7 +313,7 @@ def build(root, licenses=None, evidence=None, extra=None):
         out["pdf"] = dict(base, filename=paper, sha256=pdf["sha256"], bytes=pdf["bytes"], license=pdf["license"],
                           **{k: pdf[k] for k in ("licenseEvidence", "licenseNote") if k in pdf})
         out["pdf"].setdefault("builtFrom", "the PDF the program's page numbers refer to")
-    out["files"] = files
+    out["files"] = files + [dict(f) for f in designated]   # designated input records, verbatim, whatever else changed
     return out
 
 
