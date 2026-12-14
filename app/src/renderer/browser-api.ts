@@ -305,9 +305,10 @@ if (!('humanstudy' in window)) {
     notifications: true,
   }
   const providers: ProviderStatus[] = [
-    { id: 'openrouter', label: 'OpenRouter', configured: false },
     { id: 'anthropic', label: 'Anthropic', configured: false },
-    { id: 'deepseek', label: 'DeepSeek', configured: false },
+    { id: 'openai', label: 'OpenAI', configured: false },
+    { id: 'google', label: 'Google Gemini', configured: false },
+    { id: 'openrouter', label: 'OpenRouter', configured: false },
   ]
   const account: AccountStatus = {
     signedIn: false,

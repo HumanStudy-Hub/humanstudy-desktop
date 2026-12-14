@@ -119,7 +119,7 @@ export default function App() {
     window.humanstudy.app.info().then((i) => setDevKeys(Boolean(i.devKeys))).catch(() => undefined)
   }, [])
   const agreed = Boolean(research?.decided && research.usage && research.content)
-  const hasAccess = account?.modelAccess === 'hosted' || (devKeys && account?.modelAccess === 'own-key')
+  const hasAccess = account?.modelAccess === 'hosted' || (devKeys && account?.modelAccess === 'own-key') || Boolean(account?.ownKey)
   const agentReady = Boolean(hasAccess && agreed)
   const session = useSession(project?.dir ?? null, agentReady)
   const lastUser = session.messages.filter(m => m.role === 'user').at(-1)
@@ -639,6 +639,7 @@ export default function App() {
               <Chat
                 ref={chat}
                 devModels={devKeys}
+                ownKey={account?.ownKey}
                 session={{ ...session, send: text => sendInWorkspace(text, session.send), enqueue: text => sendInWorkspace(text, session.enqueue), interruptAndSend: text => sendInWorkspace(text, session.interruptAndSend) }}
                 selected={selectedItems}
                 onClearSelection={() => setSelected([])}

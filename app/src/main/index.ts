@@ -1078,7 +1078,7 @@ app.whenReady().then(() => {
     return next
   })
   ipcMain.handle('settings:providers', () => providers())
-  ipcMain.handle('settings:setKey', (_e, id: 'openrouter' | 'anthropic' | 'deepseek', key: string) => {
+  ipcMain.handle('settings:setKey', (_e, id: 'openai' | 'anthropic' | 'google' | 'openrouter', key: string) => {
     const r = setKey(id, key)
     markKernelStale()
     syncAccess()

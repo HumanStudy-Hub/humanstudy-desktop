@@ -1,16 +1,21 @@
 // Provider API keys, encrypted with Electron safeStorage (OS keychain) and stored as base64
 // ciphertext in userData/credentials.json. Keys are never logged or sent to the renderer.
+// The assistant reaches them only through the loopback proxy in kernel/own-keys.ts; they are put into
+// process.env (where the agent's shell could read them) only on the developer path (HUMANSTUDY_DEV_KEYS=1).
 import { app, safeStorage } from 'electron'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ProviderStatus } from '../preload/types'
+import { setOwnKeyResolver } from './kernel/own-keys'
 
 type ProviderId = ProviderStatus['id']
 const PROVIDERS: Array<{ id: ProviderId; label: string; env: string }> = [
-  { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY' },
   { id: 'anthropic', label: 'Anthropic', env: 'ANTHROPIC_API_KEY' },
-  { id: 'deepseek', label: 'DeepSeek', env: 'DEEPSEEK_API_KEY' },
+  { id: 'openai', label: 'OpenAI', env: 'OPENAI_API_KEY' },
+  { id: 'google', label: 'Google Gemini', env: 'GOOGLE_GENERATIVE_AI_API_KEY' },
+  { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY' },
 ]
+const devKeys = (): boolean => process.env.HUMANSTUDY_DEV_KEYS === '1'
 
 const file = (): string => join(app.getPath('userData'), 'credentials.json')
 // Values inherited from the launching shell, restored when a stored key is removed.
@@ -33,14 +38,22 @@ function decrypt(b64: string): string | null {
   }
 }
 
-/** Puts stored keys into process.env so kernels spawned afterwards pick them up. */
+/** The stored key for one provider (or one inherited from the launching shell), decrypted on demand. */
+export function storedKey(id: ProviderId): string | undefined {
+  const p = PROVIDERS.find((x) => x.id === id)
+  if (!p) return undefined
+  const enc = readStore()[id]
+  const key = enc && safeStorage.isEncryptionAvailable() ? decrypt(enc) : null
+  return key || inherited[p.env] || undefined
+}
+setOwnKeyResolver((id) => storedKey(id))
+
+/** Developer path only: puts stored keys into process.env so kernels spawned afterwards pick them up.
+ *  Otherwise a stored key never enters the environment the assistant's shell inherits. */
 export function applyCredentials(): void {
-  const store = readStore()
   for (const p of PROVIDERS) {
-    const enc = store[p.id]
-    const key = enc && safeStorage.isEncryptionAvailable() ? decrypt(enc) : null
+    const key = devKeys() ? storedKey(p.id) : undefined
     if (key) process.env[p.env] = key
-    else if (inherited[p.env]) process.env[p.env] = inherited[p.env]
     else delete process.env[p.env]
   }
 }

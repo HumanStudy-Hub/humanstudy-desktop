@@ -13,6 +13,7 @@ import { ModelPicker, shortModelName } from './ModelPicker'
 import { PermissionCard } from './Permission'
 import { ToolGroup } from './ToolView'
 import { t } from '../i18n'
+const OWN_LABELS: Record<NonNullable<AccountStatus['ownKey']>['provider'], string> = { anthropic: 'Anthropic', openai: 'OpenAI', google: 'Gemini', openrouter: 'OpenRouter' }
 import { allowanceMessage } from '../allowance'
 import { ArtifactCard } from './ArtifactCard'
 import { classifyTool, researchActivity } from '../toolSentence'
@@ -36,6 +37,8 @@ interface Props {
   ref?: Ref<ChatHandle>
   /** Developer path only (own keys): the model can be chosen. Researchers see the fixed model. */
   devModels?: boolean
+  /** The researcher's own API key drives the assistant: they choose the model (opencode's model list for that provider). */
+  ownKey?: AccountStatus['ownKey']
   session: Session
   selected: SelectedItem[]
   onClearSelection(): void
@@ -78,9 +81,9 @@ const flatFiles = (tree: ProjectEntry[]): ProjectEntry[] =>
 
 const MENTION = /(^|\s)@([^\s@]*)$/
 
-export function Chat({ ref, session, selected, onClearSelection, account, onSettings, agreement, onReview, projectDir, tree, model, busyEnter, onModel, kernel, onOpenStudy, onOpenFile, devModels }: Props) {
+export function Chat({ ref, session, selected, onClearSelection, account, onSettings, agreement, onReview, projectDir, tree, model, busyEnter, onModel, kernel, onOpenStudy, onOpenFile, devModels, ownKey }: Props) {
   const [draft, setDraft] = useState('')
-  const native = useNativeControls(session,()=>onSettings('general'),devModels)
+  const native = useNativeControls(session,()=>onSettings('general'),devModels || Boolean(ownKey))
   const [commandPick,setCommandPick] = useState(0)
   const slash = /^\/[^\s]*$/.test(draft) ? draft.slice(1).toLowerCase() : null
   const commands = slash===null ? [] : native.items.filter(c=>(c.name+' '+c.label+' '+c.description).toLowerCase().includes(slash))
@@ -408,7 +411,8 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         <div className="composer-row">
           <div className="composer-tools">
             {/* The assistant's model is fixed; it is shown, not chosen. The developer path keeps the picker. */}
-            {devModels ? <ModelPicker model={model} account={account} onChange={onModel} onOther={() => onSettings('models')} /> : <span className="model-btn model-fixed muted small" title={t('chat.model_fixed')}>{shortModelName(native.selection?.model?.modelID??model)}</span>}
+            {ownKey ? <button className="model-btn" disabled={session.busy} onClick={()=>void native.execute('/models')} title={t('chat.model_own', { provider: OWN_LABELS[ownKey.provider] })}>{shortModelName(native.selection?.model?.modelID ?? ownKey.model ?? OWN_LABELS[ownKey.provider])}</button>
+              : devModels ? <ModelPicker model={model} account={account} onChange={onModel} onOther={() => onSettings('models')} /> : <span className="model-btn model-fixed muted small" title={t('chat.model_fixed')}>{shortModelName(native.selection?.model?.modelID??model)}</span>}
             <button type="button" className="ghost icon attach-btn" aria-label={t('chat.attach')} title={t('chat.attach')} disabled={!session.id} onClick={() => { picking.current = claimAction('source.import', true); fileInput.current?.click() }}>
               <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden>
                 <path d="M11.5 5.5l-5 5a1.4 1.4 0 002 2l5-5a2.8 2.8 0 00-4-4l-5 5a4.2 4.2 0 006 6l4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />

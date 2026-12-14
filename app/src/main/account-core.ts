@@ -45,8 +45,11 @@ export interface AccountDeps {
   writeStore(s: AccountStore): void
   encrypt(plain: string): string
   decrypt(cipher: string): string | null
-  /** True when the user saved an OpenRouter key in Settings (it takes precedence). */
+  /** Developer path (HUMANSTUDY_DEV_KEYS=1): an OpenRouter key replaces hosted access entirely. */
   hasOwnKey(): boolean
+  /** The researcher's own API key chosen for the assistant in Settings, if its key is saved. Hosted access
+   *  stays available alongside it (simulations use it). */
+  ownChoice?(): { provider: 'openai' | 'anthropic' | 'google' | 'openrouter'; model?: string } | null
   now?(): number
 }
 
@@ -216,6 +219,10 @@ export function createAccount(deps: AccountDeps) {
     }
   }
 
+  function ownChoice(): { provider: 'openai' | 'anthropic' | 'google' | 'openrouter'; model?: string } | null {
+    try { return deps.ownChoice?.() ?? null } catch { return null }
+  }
+
   // ---- public -------------------------------------------------------------------------
   function status(): AccountStatus {
     const s = getSession()
@@ -228,6 +235,7 @@ export function createAccount(deps: AccountDeps) {
       keyExpiresAt: unlocked ? k.expiresAt : undefined,
       server,
       modelAccess: deps.hasOwnKey() ? 'own-key' : unlocked ? 'hosted' : 'none',
+      ...(ownChoice() ? { ownKey: ownChoice()! } : {}),
       ...(cachedConfig()?.models.length ? { models: cachedConfig()?.models } : {}),
     }
   }

@@ -86,7 +86,7 @@ export function SettingsDialog({ initialSection, settings, onChange, account, on
           ) : section === 'general' ? (
             <General settings={settings} onChange={onChange} />
           ) : (
-            <Models settings={settings} onChange={onChange} account={account} devKeys={Boolean(devKeys)} />
+            <Models settings={settings} onChange={onChange} account={account} onAccount={onAccount} devKeys={Boolean(devKeys)} />
           )}
         </div>
       </div>
@@ -204,11 +204,13 @@ function Models({
   settings,
   onChange,
   account,
+  onAccount,
   devKeys,
 }: {
   settings: Settings
   onChange(p: Partial<Settings>): void
   account: AccountStatus | null
+  onAccount(a: AccountStatus): void
   devKeys: boolean
 }) {
   const hosted = account?.models?.length ? account.models : null
@@ -230,47 +232,61 @@ function Models({
           </label>
         ))}
       </div>
-      <DevKeys settings={settings} onChange={onChange} />
+      <DevModel settings={settings} onChange={onChange} />
       </>}
+      <OwnKeys settings={settings} onChange={onChange} onAccount={onAccount} />
     </section>
   )
 }
 
-/** Hidden developer path (HUMANSTUDY_DEV_KEYS=1): own provider keys and a free-form model id. */
-function DevKeys({ settings, onChange }: { settings: Settings; onChange(p: Partial<Settings>): void }) {
+/** The researcher's own API keys (OpenAI, Anthropic, Google Gemini, OpenRouter). Choosing one makes the assistant
+ *  use it, with a model of the researcher's choice; simulations keep using hosted access. */
+function OwnKeys({ settings, onChange, onAccount }: { settings: Settings; onChange(p: Partial<Settings>): void; onAccount(a: AccountStatus): void }) {
   const [providers, setProviders] = useState<ProviderStatus[] | null>(null)
   const [editing, setEditing] = useState<ProviderStatus['id'] | null>(null)
   const [key, setKey] = useState('')
   const [error, setError] = useState('')
-  const [model, setModel] = useState(settings.model)
+  const [model, setModel] = useState(settings.ownModel ?? '')
 
   useEffect(() => {
     window.humanstudy.settings
       .providers()
       .then(setProviders)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not load providers.'))
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : t('settings.own_load_failed')))
   }, [])
-  useEffect(() => setModel(settings.model), [settings.model])
+  useEffect(() => setModel(settings.ownModel ?? ''), [settings.ownModel, settings.ownProvider])
+  const refreshAccount = () => { window.humanstudy.account.status().then(onAccount).catch(() => undefined) }
 
   const saveKey = async (id: ProviderStatus['id'], value: string) => {
     setError('')
     try {
-      setProviders(await window.humanstudy.settings.setKey(id, value))
+      const next = await window.humanstudy.settings.setKey(id, value)
+      setProviders(next)
       setEditing(null)
       setKey('')
+      // A new key is used for the assistant at once unless another own key is already chosen; removing the
+      // chosen key returns the assistant to the hosted model.
+      if (value && !settings.ownProvider) onChange({ ownProvider: id, ownModel: '' })
+      if (!value && settings.ownProvider === id) onChange({ ownProvider: '', ownModel: '' })
+      refreshAccount()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save the key.')
+      setError(e instanceof Error ? e.message : t('settings.own_save_failed'))
     }
+  }
+  const choose = (id: ProviderStatus['id'] | '') => {
+    onChange(id ? { ownProvider: id, ownModel: '' } : { ownProvider: '', ownModel: '' })
+    setTimeout(refreshAccount, 0)
   }
   const saveModel = () => {
     const m = model.trim()
-    if (m && m !== settings.model) onChange({ model: m })
+    if (settings.ownProvider && m !== (settings.ownModel ?? '')) { onChange({ ownModel: m }); setTimeout(refreshAccount, 0) }
   }
+  const configured = (providers ?? []).filter((p) => p.configured)
 
   return (
     <>
-      <h3>Developer: provider keys</h3>
-      <p className="muted settings-lead">Hidden developer path. A saved OpenRouter key takes precedence over hosted access.</p>
+      <h3>{t('settings.own_title')}</h3>
+      <p className="muted settings-lead">{t('settings.own_lead')}</p>
       {error && <p className="home-error">{error}</p>}
       <ul className="provider-list">
         {(providers ?? []).map((p) => (
@@ -278,16 +294,16 @@ function DevKeys({ settings, onChange }: { settings: Settings; onChange(p: Parti
             <div className="provider-head">
               <div>
                 <div className="setting-label">{p.label}</div>
-                <span className="muted small">{p.configured ? 'Key configured' : 'Not configured'}</span>
+                <span className="muted small">{p.configured ? t('settings.own_configured') : t('settings.own_not_configured')}</span>
               </div>
               {editing !== p.id && (
                 <div className="provider-actions">
                   <button className="ghost" onClick={() => { setEditing(p.id); setKey('') }}>
-                    {p.configured ? 'Edit' : 'Add key'}
+                    {p.configured ? t('settings.own_edit') : t('settings.own_add')}
                   </button>
                   {p.configured && (
                     <button className="ghost danger" onClick={() => void saveKey(p.id, '')}>
-                      Remove
+                      {t('settings.own_remove')}
                     </button>
                   )}
                 </div>
@@ -301,14 +317,50 @@ function DevKeys({ settings, onChange }: { settings: Settings; onChange(p: Parti
                   if (key.trim()) void saveKey(p.id, key.trim())
                 }}
               >
-                <input autoFocus type="password" className="field" placeholder={`${p.label} API key`} value={key} autoComplete="off" spellCheck={false} onChange={(e) => setKey(e.target.value)} />
-                <button type="button" className="ghost" onClick={() => setEditing(null)}>Cancel</button>
-                <button type="submit" className="primary" disabled={!key.trim()}>Save</button>
+                <input autoFocus type="password" className="field" placeholder={t('settings.own_key_placeholder', { provider: p.label })} value={key} autoComplete="off" spellCheck={false} onChange={(e) => setKey(e.target.value)} />
+                <button type="button" className="ghost" onClick={() => setEditing(null)}>{t('settings.own_cancel')}</button>
+                <button type="submit" className="primary" disabled={!key.trim()}>{t('settings.own_save')}</button>
               </form>
             )}
           </li>
         ))}
       </ul>
+      {configured.length > 0 && <>
+        <h3>{t('settings.own_use_title')}</h3>
+        <div className="model-list" role="radiogroup" aria-label={t('settings.own_use_title')}>
+          <label className={`model-row ${!settings.ownProvider ? 'on' : ''}`}>
+            <input type="radio" name="own-provider" checked={!settings.ownProvider} onChange={() => choose('')} />
+            <span className="model-name">{t('settings.own_use_hosted')}</span>
+          </label>
+          {configured.map((p) => (
+            <label key={p.id} className={`model-row ${settings.ownProvider === p.id ? 'on' : ''}`}>
+              <input type="radio" name="own-provider" checked={settings.ownProvider === p.id} onChange={() => choose(p.id)} />
+              <span className="model-name">{t('settings.own_use_provider', { provider: p.label })}</span>
+            </label>
+          ))}
+        </div>
+        {settings.ownProvider && <>
+          <h3>{t('settings.own_model_title')}</h3>
+          <form className="model-other" onSubmit={(e) => { e.preventDefault(); saveModel() }}>
+            <input className="field" value={model} spellCheck={false} placeholder={t('settings.own_model_placeholder')} onChange={(e) => setModel(e.target.value)} onBlur={saveModel} aria-label={t('settings.own_model_title')} />
+          </form>
+          <p className="muted small">{t('settings.own_model_hint')}</p>
+        </>}
+      </>}
+    </>
+  )
+}
+
+/** Hidden developer path (HUMANSTUDY_DEV_KEYS=1): a free-form hosted model id. */
+function DevModel({ settings, onChange }: { settings: Settings; onChange(p: Partial<Settings>): void }) {
+  const [model, setModel] = useState(settings.model)
+  useEffect(() => setModel(settings.model), [settings.model])
+  const saveModel = () => {
+    const m = model.trim()
+    if (m && m !== settings.model) onChange({ model: m })
+  }
+  return (
+    <>
       <h3>Developer: model id</h3>
       <form className="model-other" onSubmit={(e) => { e.preventDefault(); saveModel() }}>
         <input className="field" value={model} spellCheck={false} placeholder="provider/model-id" onChange={(e) => setModel(e.target.value)} onBlur={saveModel} aria-label="Model id" />

@@ -1,6 +1,7 @@
 import { nativeRoute, hideCredentials } from './native-api'
 import { relayDescriptor, relaySupported } from '../model-relay'
 import { startRequestTransport } from './request-transport'
+import { isOwnProvider, ownKey, startOwnKeyProxy, type OwnKeyProxy, type OwnProviderId } from './own-keys'
 import { NATIVE_SESSION_MUTATIONS, NATIVE_TURNS, type NativeRequest, type NativeSelection } from '../../shared/native'
 import { validateAnswers, type KernelQuestion } from '../../shared/question'
 // opencode kernel: one `opencode serve` process per project directory, driven over HTTP + SSE.
@@ -121,6 +122,8 @@ interface Server {
   /** Set when this app stopped the process on purpose (dispose, restart), so its exit is not an error. */
   intentional?: boolean
   transport?: Awaited<ReturnType<typeof startRequestTransport>>
+  /** The researcher's own API key: a loopback proxy that adds the key (kernel/own-keys.ts). */
+  ownProxy?: OwnKeyProxy
 }
 
 /** Plain words for an unexpected assistant-process exit. Exported for tests. */
@@ -201,6 +204,8 @@ export class OpencodeKernel implements Kernel {
   private provider: string
   private model: string
   private hostedModels: string[]
+  /** Set when the assistant uses the researcher's own key for this provider. */
+  private own?: OwnProviderId
   private readyTimeoutMs: number
   private permission: 'ask' | 'project'
   /** Fixed at construction: whether simulations use the per-run relay (see OpencodeOptions.relay). */
@@ -227,8 +232,16 @@ export class OpencodeKernel implements Kernel {
     this.hostedModels = [...new Set([this.model, BUILD_MODEL,
       ...(Array.isArray(offers) ? offers.filter((id): id is string => typeof id === 'string' && /^[\w./:-]+$/.test(id)) : []),
     ])]
-    // Own OpenRouter keys are a developer path only.
+    // Own OpenRouter keys in the environment are a developer path only.
     if (this.provider === 'openrouter' && !(process.env.HUMANSTUDY_DEV_KEYS === '1' && process.env.OPENROUTER_API_KEY)) this.provider = ''
+    // The researcher's own API key, chosen in Settings, wins over hosted access for the assistant; the model is
+    // theirs to choose (empty: the provider's default). Simulations keep using hosted access.
+    const own = opts.provider === undefined ? process.env.HUMANSTUDY_OWN_PROVIDER : undefined
+    if (isOwnProvider(own) && ownKey(own)) {
+      this.own = own
+      this.provider = own
+      this.model = opts.model ?? process.env.HUMANSTUDY_OWN_MODEL ?? ''
+    }
     this.readyTimeoutMs = opts.readyTimeoutMs ?? 30_000
     this.permission = opts.permission ?? (process.env.HUMANSTUDY_PERMISSION === 'ask' ? 'ask' : 'project')
     this.relay = opts.relay ?? relaySupported()
@@ -821,7 +834,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
   }
 
   private configContent(transport?: { baseURL: string; token: string }): string {
-    const model = this.provider ? `${this.provider}/${this.model}` : undefined
+    const model = this.provider && this.model ? `${this.provider}/${this.model}` : undefined
     // The fork bakes in the humanstudy provider, its models and the share/autoupdate/telemetry defaults.
     // Here only what the app decides per run: the chosen model (inline config outranks any config file)
     // and edit/bash approval, which the app answers (user prompt, or auto-approval in the project, see handle()).
@@ -846,6 +859,11 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
           ...(imageCapable(id) ? { attachment: true, modalities: { input: ['text', 'image'], output: ['text'] } } : {}),
           variants: { 'humanstudy-recovery': { reasoningEffort: 'low' } },
         }])) } }
+    }
+    // The researcher's own key: only that provider, reached through the loopback proxy (its token, never the key).
+    if (this.own) {
+      cfg.enabled_providers = [this.own]
+      cfg.provider = { [this.own]: { options: transport ? { baseURL: transport.baseURL, apiKey: transport.token } : {} } }
     }
     // Developer path only (HUMANSTUDY_DEV_KEYS=1): the key stays in the env, opencode substitutes it.
     if (this.provider === 'openrouter' && transport) cfg.provider = { openrouter: { options: { apiKey: transport.token, baseURL: transport.baseURL } } }
@@ -892,7 +910,8 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       // simulation code can read it too; the run confirmation says so (sim.note_key).
       delete env.HUMANSTUDY_RELAY_REQUIRED
       delete env.HUMANSTUDY_RELAY_DESCRIPTOR
-      if (this.provider !== HOSTED_PROVIDER) delete env.HUMANSTUDY_DESKTOP_KEY
+      // Hosted access stays for simulations when the assistant uses the researcher's own key.
+      if (this.provider !== HOSTED_PROVIDER && !this.own) delete env.HUMANSTUDY_DESKTOP_KEY
     }
     return env
   }
@@ -901,7 +920,9 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     if (this.disposed) throw new Error('kernel disposed')
     const port = await freePort()
     const password = randomBytes(24).toString('base64url')
-    const transportKey = this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_DESKTOP_KEY : this.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : undefined
+    const ownProxy = this.own ? await startOwnKeyProxy(this.own) : undefined
+    if (this.disposed) { ownProxy?.close(); throw new Error('kernel disposed') }
+    const transportKey = this.own ? undefined : this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_DESKTOP_KEY : this.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : undefined
     const transport = transportKey ? await startRequestTransport({
       project: dir,
       upstream: this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_HOSTED_BASEURL || 'https://humanstudy-hub.com/api/desktop/v1' : 'https://openrouter.ai/api/v1',
@@ -912,12 +933,12 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
           this.emitter.emit({ sessionId: id, type: 'status', text: 'Preparing source context', detail: 'Full source files are kept locally and can be reopened for verification.' })
       },
     }) : undefined
-    if (this.disposed) { transport?.close(); throw new Error('kernel disposed') }
+    if (this.disposed) { transport?.close(); ownProxy?.close(); throw new Error('kernel disposed') }
     // Packaged Electron pages send file:// as their WebSocket origin. PTY access still
     // requires a single-use ticket issued through the authenticated main process.
     const proc = spawn(this.binary, ['serve', '--port', String(port), '--hostname', '127.0.0.1', '--cors', 'file://'], {
       cwd: dir,
-      env: { ...this.kernelEnv(password, transport), ...(this.relay && process.env.HUMANSTUDY_RELAY_DIR ? { HUMANSTUDY_RELAY_DESCRIPTOR: relayDescriptor(process.env.HUMANSTUDY_RELAY_DIR, dir) } : {}) },
+      env: { ...this.kernelEnv(password, ownProxy ?? transport), ...(this.relay && process.env.HUMANSTUDY_RELAY_DIR ? { HUMANSTUDY_RELAY_DESCRIPTOR: relayDescriptor(process.env.HUMANSTUDY_RELAY_DIR, dir) } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const server: Server = {
@@ -931,6 +952,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       stderrTail: '',
       eventsOnline: false,
       transport,
+      ownProxy,
     }
     this.live.add(server)
     this.current.set(dir, server)
@@ -940,7 +962,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     proc.stdout?.on('data', keep)
     proc.stderr?.on('data', keep)
     proc.on('exit', (code, signal) => {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.exited = true
       server.sse.abort()
       this.live.delete(server)
@@ -961,7 +983,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       }
     })
     proc.on('error', () => {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.exited = true
     })
 
@@ -970,7 +992,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       server.connected = this.openEvents(server)
       await server.connected
     } catch (err) {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.intentional = true
       proc.kill('SIGKILL')
       const tail = redact(server.stderrTail).trim().split('\n').slice(-5).join('\n')
@@ -1000,7 +1022,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
   private killAll(sig: NodeJS.Signals): void {
     for (const srv of this.live) {
       srv.intentional = true
-      srv.transport?.close()
+      srv.transport?.close(); srv.ownProxy?.close()
       srv.sse.abort()
       if (!srv.exited) srv.proc.kill(sig)
     }

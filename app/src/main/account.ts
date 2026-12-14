@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { providers } from './credentials'
+import type { OwnProviderId } from './kernel/own-keys'
 import { getSettings } from './settings'
 import { execFileSync } from 'node:child_process'
 import { createAccount, DEFAULT_SERVER, type Account, type AccountStore } from './account-core'
@@ -74,7 +75,8 @@ export function getAccount(): Account {
         return null
       }
     },
-    hasOwnKey: () => providers().some((p) => p.id === 'openrouter' && p.configured),
+    hasOwnKey: () => process.env.HUMANSTUDY_DEV_KEYS === '1' && providers().some((p) => p.id === 'openrouter' && p.configured),
+    ownChoice,
   })
   return account
 }
@@ -85,8 +87,16 @@ export function getAccount(): Account {
  * bakes in the provider and its models; the app exports only the key, the account's server, the
  * dogfood bypass and the user's chosen model. HUMANSTUDY_HOSTED_MODELS feeds the model picker.
  */
+/** The provider and model the researcher chose for their own API key, when that key is saved. */
+export function ownChoice(): { provider: OwnProviderId; model?: string } | null {
+  const s = getSettings()
+  if (!s.ownProvider || !providers().some((p) => p.id === s.ownProvider && p.configured)) return null
+  return { provider: s.ownProvider, ...(s.ownModel ? { model: s.ownModel } : {}) }
+}
+
 export function applyAccount(): string {
   const settings = getSettings()
+  const own = ownChoice()
   const hosted = getAccount().hostedAccess(settings.model)
   const devKey = process.env.HUMANSTUDY_DEV_KEYS === '1' && Boolean(process.env.OPENROUTER_API_KEY)
   if (hosted) {
@@ -105,6 +115,17 @@ export function applyAccount(): string {
     delete process.env.HUMANSTUDY_DESKTOP_KEY
     process.env.HUMANSTUDY_MODEL = settings.model
   }
+  // The researcher's own key, chosen explicitly in Settings, drives the assistant. Hosted access (when signed in)
+  // stays in the environment for simulations; the key itself is never exported (kernel/own-keys.ts proxies it).
+  if (own) {
+    process.env.HUMANSTUDY_OWN_PROVIDER = own.provider
+    if (own.model) process.env.HUMANSTUDY_OWN_MODEL = own.model
+    else delete process.env.HUMANSTUDY_OWN_MODEL
+  } else {
+    delete process.env.HUMANSTUDY_OWN_PROVIDER
+    delete process.env.HUMANSTUDY_OWN_MODEL
+  }
+  const ownSig = own ? `|own:${own.provider}:${own.model ?? ''}` : ''
   const keyId = hosted ? createHash('sha256').update(hosted.key).digest('hex').slice(0, 12) : ''
-  return hosted ? `hosted|${hosted.model}|${hosted.models.join(',')}|${keyId}` : `${process.env.HUMANSTUDY_PROVIDER || 'none'}|${settings.model}`
+  return ownSig + (hosted ? `hosted|${hosted.model}|${hosted.models.join(',')}|${keyId}` : `${process.env.HUMANSTUDY_PROVIDER || 'none'}|${settings.model}`)
 }

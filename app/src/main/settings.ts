@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Settings } from '../preload/types'
+import { isOwnProvider } from './kernel/own-keys'
 
 const file = (): string => join(app.getPath('userData'), 'settings.json')
 // Only the launch environment can opt into permission prompts.
@@ -41,6 +42,18 @@ function sanitize(raw: Partial<Settings>, base: Settings): Settings {
   // The assistant's model is fixed for researchers (it must read page images; the hosted gateway decides
   // the rest). Only the developer path (own keys) may pick another one.
   if (process.env.HUMANSTUDY_DEV_KEYS === '1' && typeof raw.model === 'string' && raw.model.trim()) s.model = raw.model.trim()
+  // The researcher's own API key: they choose the provider and, freely, its model (an empty model or an
+  // empty provider clears the choice).
+  // Only a patch that names a field changes it.
+  if ('ownProvider' in raw) {
+    if (isOwnProvider(raw.ownProvider)) s.ownProvider = raw.ownProvider
+    else { delete s.ownProvider; delete s.ownModel }
+  }
+  if ('ownModel' in raw) {
+    const model = typeof raw.ownModel === 'string' ? raw.ownModel.trim() : ''
+    if (s.ownProvider && /^[\w./:@-]{1,120}$/.test(model)) s.ownModel = model
+    else delete s.ownModel
+  }
   if (typeof raw.projectsRoot === 'string' && raw.projectsRoot.trim()) {
     const root = resolve(expandHome(raw.projectsRoot.trim()))
     // The first default collided with other folders; never keep it.

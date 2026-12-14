@@ -175,3 +175,22 @@ for (const [failures, name] of [
     }
   })
 }
+
+test('the own-key choice changes only when a patch names it, and clearing the provider clears its model', async (t) => {
+  const { getSettings, setSettings, readSaved } = await loadSettings(t)
+  assert.equal(getSettings().ownProvider, undefined)
+  setSettings({ ownProvider: 'openai', ownModel: 'gpt-5.6' })
+  assert.equal(getSettings().ownProvider, 'openai')
+  assert.equal(getSettings().ownModel, 'gpt-5.6')
+  setSettings({ theme: 'light' }) // an unrelated change keeps the choice
+  assert.equal(readSaved().ownProvider, 'openai')
+  assert.equal(readSaved().ownModel, 'gpt-5.6')
+  setSettings({ ownModel: 'bad model id with spaces' })
+  assert.equal(getSettings().ownModel, undefined, 'an invalid model id means the provider default')
+  setSettings({ ownProvider: 'nonsense' })
+  assert.equal(getSettings().ownProvider, undefined)
+  setSettings({ ownProvider: 'google', ownModel: 'gemini-3.5-flash' })
+  setSettings({ ownProvider: '' })
+  assert.equal(getSettings().ownProvider, undefined)
+  assert.equal(getSettings().ownModel, undefined)
+})
