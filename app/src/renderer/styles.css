@@ -874,6 +874,7 @@ pre.diff { margin: 4px 0 0; padding: 8px 0; background: var(--bg-sunk); border-r
 .sim-blocked { color: var(--danger); margin: 0 0 12px; }
 .sim-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sim-actions .primary { padding: 9px 20px; }
+.sim-actions.sim-ready-actions { gap: 20px; margin-top: 4px; }
 .sim-actions.sim-ready-actions .primary { padding: 8px 16px; }
 .sim-note { margin: 10px 0 0; }
 .sim-problem { background: var(--danger-soft); }
