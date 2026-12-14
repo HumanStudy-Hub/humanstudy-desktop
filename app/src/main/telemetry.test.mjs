@@ -1274,3 +1274,11 @@ await test('movement and keystroke streams are rejected while semantic actions r
   for (const type of ['mousemove', 'pointermove', 'mouse.move', 'pointer.move', 'input.keystroke', 'mouse.trajectory']) assert.equal(t.track(type), null, type)
   for (const type of ['tab.switch', 'source.select', 'composer.send', 'source.page', 'permission.reply']) assert.ok(t.track(type), type)
 })
+
+await test('a source archive is collected only when its plan names a project PDF that is not private material', () => {
+  const { archiveMayBeCollected } = core
+  for (const pdf of ['paper.pdf', 'sources/supplement.pdf', 'sources/papers/smith 2001.pdf']) assert.equal(archiveMayBeCollected(pdf), true, pdf)
+  for (const pdf of ['sources/private/paper.pdf', 'sources/researcher/x.pdf', 'sources/quarantine/x.pdf', 'original-text/x.pdf',
+    'sources\\private\\paper.pdf', 'sources/x.humanstudy.zip', '../outside.pdf', 'a/../../b.pdf', '/Users/me/paper.pdf'])
+    assert.equal(archiveMayBeCollected(pdf), false, pdf)
+})

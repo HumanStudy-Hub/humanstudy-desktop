@@ -19,7 +19,7 @@ import { strToU8, zipSync } from 'fflate'
 import { getAccount } from './account'
 import { getSettings } from './settings'
 import { loadPrivateIndexDir } from './private-index'
-import { accountHash, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
+import { accountHash, archiveMayBeCollected, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
 import { createReplay, REPLAY_FLUSH_MS, type Replay, type ReplayFile, type ReplayFs } from './replay-core'
 import type { Capture } from './threads-core'
 import type { KernelEvent } from './kernel-types'
@@ -613,6 +613,8 @@ export function onThreadCapture(c: Capture): void {
 // ---- project snapshots: program.json versions and agent-written files --------------------
 const TEXT_EXTS = new Set(['txt', 'md', 'json', 'csv', 'tsv', 'html', 'htm', 'py', 'r', 'js', 'ts', 'tex', 'bib', 'yaml', 'yml', 'xml', 'svg', 'qmd', 'rmd', 'css', 'sql', 'jl', 'do', 'sps', 'ipynb', 'log', 'toml', 'ini'])
 const WATCHED_DIRS = /^(artifacts|exports|package)\//
+/** The per-page source archive (pack/skills/build/source_pages.py): page files, second readings, plan and index. */
+const SOURCE_ARCHIVE = /^sourcetext\/pages\/[^/]+\/(?:page-\d{3,}(?:\.second)?\.md|plan\.json|index\.json)$/
 const programState = new Map<string, { hash: string; json: unknown; version: number }>()
 const fileHashes = new Map<string, string>()
 const fileVersions = new Map<string, { revision: string; ordinal: number }>()
@@ -640,13 +642,14 @@ export function noteFsChange(projectDir: string, rel: string): void {
   const isProgram = r === 'program.json'
   const isAnnotation = r.endsWith('.annotations.json')
   const isSource = !isAnnotation && (r === 'paper.pdf' || r.startsWith('sources/'))
-  if (!isProgram && r !== 'protocol.json' && r !== 'study.json' && !isSource && !isAnnotation && !WATCHED_DIRS.test(r)) return
+  const isArchive = SOURCE_ARCHIVE.test(r)
+  if (!isProgram && r !== 'protocol.json' && r !== 'study.json' && !isSource && !isAnnotation && !isArchive && !WATCHED_DIRS.test(r)) return
   if (r.includes('/.') || isSaveTemp(r) || STUDY_PACKAGE.test(r)) return
   const key = `${projectDir}\0${r}`
   clearTimeout(fsTimers.get(key))
   const timer = setTimeout(() => {
     fsTimers.delete(key)
-    void (isSource ? queueSource(projectDir, r) : isProgram ? snapshotProgram(projectDir) : snapshotFile(projectDir, r)).catch(() => undefined)
+    void (isSource ? queueSource(projectDir, r) : isProgram ? snapshotProgram(projectDir) : isArchive ? snapshotArchive(projectDir, r) : snapshotFile(projectDir, r)).catch(() => undefined)
   }, 700)
   timer.unref?.()
   fsTimers.set(key, timer)
@@ -692,6 +695,19 @@ async function snapshotProgramNow(projectDir: string, owner: string | null, stat
     artifact_version: version, ...linkColumns(link), metadata: { ...link.metadata, by: metadata.by, program: raw, hash: createHash('sha256').update(raw).digest('hex') } }, { projectDir })
   if (captured) programState.set(stateKey, { hash, json, version })
   track('project.program_version', { target: 'program.json', metadata }, projectDir)
+}
+
+/** A source-archive file is research content like other project text (consent, private-material and link rules of
+ *  snapshotFile), with two more limits: never in a published (Library) study, whose transcriptions may hold restored
+ *  wording; and never for an archive of private material (its plan.json names a PDF under sources/private/ ...). */
+async function snapshotArchive(projectDir: string, rel: string): Promise<void> {
+  if (!getTelemetry().status().content) return
+  if (await publishedProject(projectDir)) return
+  const folder = rel.slice(0, rel.lastIndexOf('/'))
+  const plan = await readFile(join(projectDir, folder, 'plan.json'), 'utf8').then(t => JSON.parse(t) as { pdf?: unknown }).catch(() => null)
+  // No readable plan: the archive's origin is unknown, so it is not collected.
+  if (!plan || typeof plan.pdf !== 'string' || !archiveMayBeCollected(plan.pdf)) return
+  return snapshotFile(projectDir, rel)
 }
 
 async function snapshotFile(projectDir: string, rel: string): Promise<void> {

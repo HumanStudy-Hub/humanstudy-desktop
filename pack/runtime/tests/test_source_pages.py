@@ -416,3 +416,62 @@ class Planning(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadingsExport(unittest.TestCase):
+    """Confirmed archive wording reaches the protocol checks as a blind reading, and nothing else does."""
+    export = Path("sourcetext/paper#second-9.txt")
+    setUp = Archive.setUp
+    run_check = Archive.run_check
+    write = Archive.write
+
+    def test_confirmed_page_is_exported_and_hsenv_accepts_it(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND)
+        self.run_check()
+        text = self.export.read_text("utf-8")
+        self.assertTrue(text.startswith("format v3"))
+        self.assertIn("p2 | Story A | text | Imagine that the U.S. is preparing for the outbreak of an unusual disease.", text)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hsenv"))
+        from hsenv import checks  # noqa: E402
+        from types import SimpleNamespace
+        served = "Imagine that the U.S. is preparing for the outbreak of an unusual disease."
+        raw = {"id": "fixture", "meta": {"sources": {"paper": {}}}, "data": {"story": {
+            "text": served, "cite": {"source": "paper", "page": 2, "label": "verbatim", "read": "image"}}}}
+        proto = SimpleNamespace(raw=raw, data=raw["data"], stages={})
+        self.assertTrue(checks.check_verbatim(proto, {"paper": "garbled"})["image_unconfirmed"], "without the export")
+        report = checks.check_verbatim(proto, {"paper": "garbled", "paper#second-9": text})
+        self.assertEqual(report["image_unconfirmed"], [], report)
+        self.assertEqual(report["image_disputed"], [], report)
+        # different served wording is disputed by the exported reading, never confirmed
+        raw["data"]["story"]["text"] = "Imagine that the U.S. is preparing for an unusual disease."
+        report = checks.check_verbatim(proto, {"paper": "garbled", "paper#second-9": text})
+        self.assertTrue(report["image_unconfirmed"] or report["image_disputed"], report)
+
+    def test_disputed_unconfirmed_partial_or_stale_pages_are_never_exported(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND.replace("unusual", "Asian"))
+        self.run_check()
+        self.assertFalse(self.export.exists())
+        # a page with a single-read image part: a reading of the page would stand for it, so it is not exported
+        self.write("page-002.md", PAGE.replace("## Figure 1 [description]", "## Table 1 [image-read]\n| a |\n\n## Figure 1 [description]"))
+        self.write("page-002.second.md", SECOND)
+        self.run_check()
+        self.assertFalse(self.export.exists())
+        # confirmed, then the PDF changes: the export is removed
+        self.write("page-002.md", PAGE)
+        self.run_check()
+        self.assertTrue(self.export.exists())
+        Path("paper.pdf").write_bytes(b"%PDF-1.4 another")
+        self.run_check()
+        self.assertFalse(self.export.exists())
+
+    def test_a_failed_check_removes_the_export(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND)
+        self.run_check()
+        self.assertTrue(self.export.exists())
+        (self.folder / "plan.json").write_bytes(b"\xff not json")
+        with self.assertRaises(SystemExit):
+            self.run_check()
+        self.assertFalse(self.export.exists())

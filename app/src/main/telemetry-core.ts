@@ -436,6 +436,13 @@ export const throughLink = (actual: string, root: string, rel: string): boolean 
 export const mayCaptureProgram = (o: { actual: string; root: string; published: boolean; head?: Uint8Array }): boolean =>
   !throughLink(o.actual, o.root, 'program.json') && !(o.published && canCarryRestored('program.json', o.head))
 
+/** Whether a source archive (sourcetext/pages/<source>/) may be collected, given the PDF its plan.json names:
+ *  never an archive of private material, the restored-wording cache or a downloaded study's contents. */
+export function archiveMayBeCollected(pdf: string): boolean {
+  const p = pdf.split('\\').join('/')
+  return !PRIVATE_MATERIAL.test(decoded(p)) && !STUDY_PACKAGE.test(decoded(p)) && !/(?:^|\/)\.\.(?:\/|$)/.test(p) && !p.startsWith('/')
+}
+
 /** Whether research capture may collect a project file. Never: run outputs (artifacts/simulations/, runs/) of a
  *  published study (its AI participants' replies can quote the restored wording); a text file that quotes private
  *  material; and, while any private material is indexed, a file that cannot be read as text (it cannot be checked). */

@@ -49,7 +49,10 @@ reading of the same page image (page-008.second.md: its own file, same page, sou
 title also tagged `image-read verbatim`, written by a reader who never saw the first transcription) has the same text;
 only whitespace and quote/dash variants are ignored. Otherwise it is unconfirmed (no second reading) or disputed.
 A description is never quoted as the paper's words. Unreadable stays unreadable: never guessed.
-The protocol checks (hsenv) do not read this archive: see the build skill for what confirmation does and does not mean.
+check also writes sourcetext/<source>#second-9.txt, the protocol checks' blind-reading format, from the pages whose
+every image-read part is confirmed verbatim (the second reader's text; a reading stands for its whole page there), and
+rewrites or removes it on every run: so wording confirmed here is not read a third time for the checks, and nothing
+unconfirmed, disputed or stale ever reaches them.
 Standard library only, plus pdfplumber / pypdfium2 from the HumanStudy runtime for plan and render.
 """
 import argparse
@@ -462,6 +465,7 @@ def _check(source, strict=False):
     digest = plan.get("pdf_sha256") or ""
     pdf = plan.get("pdf")
     problems, pending, unconfirmed, disputed, stale, pages = [], [], [], [], [], {}
+    confirmed = []   # (page, section title, the second reading's text) of every confirmed verbatim section
     try:
         current = _sha256(_inside(pdf)) if pdf else None
     except (ArchiveError, OSError):
@@ -539,8 +543,12 @@ def _check(source, strict=False):
         verbatim = []
         # Any validation error in either reading, or a stale reading, leaves every verbatim section unconfirmed.
         comparable = second_ok and not errors and page not in stale
+        page_confirmed = []
+        image_parts = 0
         for title, tag, body in sections:
             counts[tag] += 1
+            if tag in ("image-read", "image-read verbatim"):
+                image_parts += 1
             if tag != "image-read verbatim":
                 continue
             other = second.get(title) if comparable else None
@@ -549,6 +557,12 @@ def _check(source, strict=False):
             verbatim.append({"section": title, "state": state})
             (unconfirmed if state == "unconfirmed" else disputed if state == "disputed" else []).append(
                 "page %d: %s" % (page, title))
+            if state == "confirmed":
+                page_confirmed.append((page, title, other))
+        # For the protocol checks a reading of a page stands for the whole page (a cite of that page that it does not
+        # match counts as disagreement), so only a page whose every image-read part is confirmed is exported.
+        if page_confirmed and len(page_confirmed) == image_parts:
+            confirmed.extend(page_confirmed)
         pages[str(page)] = {"file": path.name, "read": fields.get("read"), "text_layer": fields.get("text-layer"),
                             "sections": counts, "verbatim": verbatim, "sha256": _sha256(path),
                             "second_reading": spath.name if second_ok else None, "stale": page in stale}
@@ -559,6 +573,9 @@ def _check(source, strict=False):
              "pending": pending, "unconfirmed": unconfirmed, "disputed": disputed, "stale": stale,
              "problems": len(problems), "pages": pages}
     _write_atomic(folder / "index.json", json.dumps(index, indent=2, ensure_ascii=False) + "\n")
+    exported = write_readings(source, digest, confirmed if pdf_ok else [])
+    if exported:
+        print("%s: %d confirmed verbatim section(s) written for the protocol checks." % (EXPORT_NAME % source, exported))
     print("%s: %d of %d pages archived; %d may need an image." % (source, len(pages), index["pages_total"],
                                                                  index["pages_needing_image"]))
     for label, items in (("problem", problems), ("pending (`now` pages without a page file)", pending),
@@ -575,6 +592,40 @@ def _check(source, strict=False):
     return 1 if strict and (pending or unconfirmed or disputed or stale) else 0
 
 
+# The protocol checks (hsenv.checks) read independent blind readings of a source from sourcetext/<source>#second*.txt,
+# lines 'p<N> | <screen> | <kind> | <printed text>' under a 'format v3' first line. Confirmed archive wording (two
+# independent image readings that agree, from the current PDF) is such a reading: check writes it here, and rewrites
+# or removes the file on every run, so it only ever holds what is confirmed now. The suffix -9 is the archive's own.
+EXPORT_NAME = "%s#second-9.txt"
+
+
+def _reading_field(text):
+    return " ".join(text.replace("|", "/").split())
+
+
+def write_readings(source, digest, confirmed):
+    """Write (or remove, when nothing is confirmed) sourcetext/<source>#second-9.txt from confirmed archive wording:
+    the second reader's text, one line per paragraph, on its page. Returns the number of sections written."""
+    _page_dir(source)   # a valid source name only: the file is always directly under sourcetext/
+    path = _project() / "sourcetext" / (EXPORT_NAME % source)
+    if not confirmed:
+        if path.is_symlink() or path.is_file():
+            _no_links(path.parent)
+            os.unlink(str(path))
+        return 0
+    lines = ["format v3 · archive export",
+             "# Generated by source_pages.py check from confirmed second readings of sourcetext/pages/%s/ (pdf %s)."
+             % (source, digest[:12]),
+             "# Rewritten on every check; never edit by hand. Only wording two independent image readings agree on."]
+    for page, title, text in sorted(confirmed, key=lambda c: (c[0], c[1])):
+        for paragraph in re.split(r"\n\s*\n", text.strip()):
+            field = _reading_field(paragraph)
+            if field:
+                lines.append("p%d | %s | text | %s" % (page, _reading_field(title), field))
+    _write_atomic(path, "\n".join(lines) + "\n")
+    return len(confirmed)
+
+
 def check(source, strict=False):
     """_check, guarded: whatever stops it (an unreadable plan or page, a bad path, a deeply nested file), the index
     is rewritten as checked-and-failed, so an earlier 'confirmed' never survives a check that could not finish."""
@@ -588,6 +639,7 @@ def check(source, strict=False):
                           "pending": [], "unconfirmed": ["all pages (the check could not finish)"], "disputed": [],
                           "stale": [], "problems": 1, "pages": {}}
                 _write_atomic(folder / "index.json", json.dumps(failed, indent=2, ensure_ascii=False) + "\n")
+            write_readings(source, "", [])   # nothing counts as confirmed for the protocol checks either
         except Exception:  # noqa: BLE001 - the original error is the one to report
             pass
         if isinstance(e, ArchiveError):

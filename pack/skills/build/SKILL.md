@@ -45,12 +45,14 @@ reading as page-NNN.second.md with the same header and titles. `python .opencode
 compares the two and lists what is unconfirmed, disputed or stale; look again at a disputed section, never pick one
 reading silently. Later, read the archive (sourcetext/pages/paper/) instead of rendering again; render a page only
 when the archive marks it unconfirmed, disputed, stale or unreadable, or a check points at it.
-The archive is your working record, not the protocol checks' evidence: `hsenv.checks` compares verbatim protocol
-texts with sourcetext/<source>.txt and its own blind readings (`<source>#second.txt`), and does not read
-sourcetext/pages/. Confirmed archive text tells you what the page prints; it does not by itself satisfy the verbatim
-check. Never cite unconfirmed or disputed archive text as verbatim: transcribe it as `missing` or say what is still
-to be confirmed, and report any `image_unconfirmed` the checks list to the researcher instead of claiming the study is
-done. Read authorized supplements the same way (`--source <name>`). Never open a PDF with the read tool (it cannot
+The protocol checks (`hsenv.checks`) compare verbatim protocol texts with sourcetext/<source>.txt and the blind
+readings `sourcetext/<source>#second*.txt`; they do not read sourcetext/pages/. `check` writes the confirmed part of
+the archive for them as `sourcetext/<source>#second-9.txt` (never edit it): the second reader's text of every page
+whose image-read parts are all confirmed. So a passage confirmed in the archive needs no further blind reading; cite
+it with `"read": "image"` and its page. For a page with a single-read `image-read` part (a table you read once) or
+anything unconfirmed or disputed, the checks still need their own blind reading of that page, as before. Never cite
+unconfirmed or disputed archive text as verbatim: transcribe it as `missing` or say what is still to be confirmed,
+and report any `image_unconfirmed` the checks list to the researcher instead of claiming the study is done. Read authorized supplements the same way (`--source <name>`). Never open a PDF with the read tool (it cannot
 be sent to the model), and never ask the researcher to export page images or to transcribe for you. Never guess
 unreadable text, signs, labels or cells.
 Use the paper's main results to guide the research overview, including findings outside the runnable scope.
