@@ -51,6 +51,14 @@ try {
   assert.equal(textOut.messages[0].content[0].tool_use_id, 'old')
   assert.ok(readdirSync(archive).some(f => f.endsWith('.txt') && readFileSync(join(archive, f), 'utf8') === longText))
 
+  // Many medium tool results (each under 64 KB) together over the limit are kept locally too, oldest first.
+  const many = JSON.stringify({ messages: [
+    { role: 'user', content: Array.from({ length: 63 }, (_, i) => ({ type: 'tool_result', tool_use_id: 'm' + i, content: [{ type: 'text', text: String(i).padEnd(60_000, 'x') }] })) },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'last', content: 'latest' }] }] })
+  const manyFit = fitRequest(many, root)
+  assert.ok(Buffer.byteLength(manyFit.body) <= REQUEST_BYTES)
+  assert.equal(JSON.parse(manyFit.body).messages[1].content[0].content, 'latest', 'the latest tool result is never touched')
+
   // /v1/messages is forwarded to <upstream>/messages, with the key in x-api-key accepted locally.
   const seen = []
   const upstream = createServer((req, res) => { let n = 0; req.on('data', c => { n += c.length }); req.on('end', () => { seen.push({ url: req.url, auth: req.headers.authorization, bytes: n }); res.writeHead(200, { 'content-type': 'text/event-stream', 'x-humanstudy-request-id': '11111111-2222-4333-8444-555555555555' }); res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n') }) })

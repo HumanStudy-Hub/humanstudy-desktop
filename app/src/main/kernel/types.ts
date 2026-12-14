@@ -34,6 +34,7 @@ export interface KernelUsage {
   model?: string
   /** Hosted gateway reservation ids (x-humanstudy-request-id) of the calls behind this usage. */
   hosted_request_ids?: string[]
+  hosted_request_ids_dropped?: number
 }
 
 /**

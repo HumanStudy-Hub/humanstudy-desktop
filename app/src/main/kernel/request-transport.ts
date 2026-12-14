@@ -141,17 +141,21 @@ export function fitRequest(raw: string, project: string, budget: RequestBudget =
       continue
     }
     if (message.role === 'tool' || !Array.isArray(message.content)) continue
-    // Native tool_result blocks: their string content or their text blocks. Ids and order never change.
+    // Native tool_result blocks: their string content or their text blocks, largest first within the message, down to
+    // 8 KB each, so many medium results can also bring the body under the limit. Ids and order never change.
+    const pieces: { get: () => string; set: (v: string) => void }[] = []
     for (const part of message.content) {
       if (part?.type !== 'tool_result') continue
-      if (typeof part.content === 'string' && Buffer.byteLength(part.content) >= 64_000) {
-        const replacement = retain(part.content)
-        bytes += size(replacement) - size(part.content); part.content = replacement; archived++
-      } else if (Array.isArray(part.content)) for (const inner of part.content) {
-        if (inner?.type !== 'text' || typeof inner.text !== 'string' || Buffer.byteLength(inner.text) < 64_000) continue
-        const replacement = retain(inner.text)
-        bytes += size(replacement) - size(inner.text); inner.text = replacement; archived++
-      }
+      if (typeof part.content === 'string') pieces.push({ get: () => part.content, set: v => { part.content = v } })
+      else if (Array.isArray(part.content)) for (const inner of part.content)
+        if (inner?.type === 'text' && typeof inner.text === 'string') pieces.push({ get: () => inner.text, set: v => { inner.text = v } })
+    }
+    pieces.sort((x, y) => Buffer.byteLength(y.get()) - Buffer.byteLength(x.get()))
+    for (const piece of pieces) {
+      const text = piece.get()
+      if (Buffer.byteLength(text) < 8_000) break
+      const replacement = retain(text)
+      bytes += size(replacement) - size(text); piece.set(replacement); archived++
       if (bytes <= trigger) return { body: JSON.stringify(body), archived }
     }
   }

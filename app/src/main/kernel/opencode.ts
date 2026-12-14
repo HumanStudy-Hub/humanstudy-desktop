@@ -206,7 +206,7 @@ export class OpencodeKernel implements Kernel {
   private model: string
   private hostedModels: string[]
   /** Gateway request ids not yet reported, per conversation (opencode session); attached to its next usage report. */
-  private readonly hostedRequests = new Map<string, string[]>()
+  private readonly hostedRequests = new Map<string, { ids: string[]; dropped: number }>()
   /** Hosted models the gateway serves in Anthropic's native format (account config `nativeMessages`). */
   private hostedNative: string[]
   private readyTimeoutMs: number
@@ -789,11 +789,13 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     }).finally(() => this.autoReplies.delete(perm.id))
   }
 
-  private takeHostedRequests(sessionId: string): { hosted_request_ids?: string[] } {
-    const ids = this.hostedRequests.get(sessionId)
-    if (!ids?.length) return {}
+  /** The conversation's gateway calls since its previous usage report: this message's call, plus its title call or a
+   *  subagent's calls, and a call interrupted before it completed. Exact per conversation, not per message. */
+  private takeHostedRequests(sessionId: string): { hosted_request_ids?: string[]; hosted_request_ids_dropped?: number } {
+    const entry = this.hostedRequests.get(sessionId)
+    if (!entry?.ids.length) return {}
     this.hostedRequests.delete(sessionId)
-    return { hosted_request_ids: ids }
+    return { hosted_request_ids: entry.ids, ...(entry.dropped ? { hosted_request_ids_dropped: entry.dropped } : {}) }
   }
 
   /** The native models the assistant may use, when the gateway serves its configured model natively; else null. */
@@ -948,10 +950,11 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       key: transportKey,
       bypass: this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_SERVER_BYPASS : undefined,
       onRequest: (id, session) => {
-        const ids = this.hostedRequests.get(session) ?? []
-        ids.push(id)
+        const entry = this.hostedRequests.get(session) ?? { ids: [], dropped: 0 }
+        entry.ids.push(id)
         // Bounded; an overflow is counted rather than silently lost.
-        this.hostedRequests.set(session, ids.length > 200 ? ids.slice(-200) : ids)
+        if (entry.ids.length > 200) { entry.dropped += entry.ids.length - 200; entry.ids = entry.ids.slice(-200) }
+        this.hostedRequests.set(session, entry)
       },
       onAdjust: () => {
         for (const [id, state] of this.sessions) if (state.server.dir === dir && state.inFlight)
