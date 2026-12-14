@@ -213,6 +213,38 @@ class Archive(unittest.TestCase):
         self.assertIn("page 9 is not in this PDF's plan", out)
         self.assertIn(9, index["stale"])
 
+    # Codex round 3: a header field given twice never lets a later value win.
+    def test_duplicate_header_fields_are_errors(self):
+        for field, value in (("pdf-sha256", "0" * 12), ("read", "image"), ("text-layer", "ocr")):
+            doubled = PAGE.replace("read: image\n", "read: image\n%s: %s\n" % (field, value), 1)
+            self.write("page-002.md", doubled)
+            self.write("page-002.second.md", SECOND)
+            code, out, index = self.run_check(strict=True)
+            self.assertEqual(code, 1, field)
+            self.assertIn("given twice", out)
+            self.assertEqual(index["pages"]["2"]["verbatim"][0]["state"], "unconfirmed", field)
+        self.write("page-002.md", PAGE.replace("read: image\n", "read: image\n# Page 2 · other\n", 1))
+        code, out, _ = self.run_check()
+        self.assertIn("second '# Page' title line", out)
+
+    # Codex round 3: unrecognised files and lone second readings are reported, never ignored.
+    def test_unrecognised_files_are_errors(self):
+        self.write("page-002.md", PAGE)
+        for name in ("page-0002.md", "page-003.second.md", "notes.txt", "page-2.md"):
+            self.write(name, SECOND)
+            code, out, _ = self.run_check()
+            self.assertEqual(code, 1, name)
+            self.assertTrue("not part of the archive" in out or "without a first reading" in out, name)
+            os.unlink(str(self.folder / name))
+        self.assertEqual(self.run_check()[0], 0)
+
+    # Codex round 3: a plan.json that is not a plan never crashes.
+    def test_plan_that_is_not_a_plan(self):
+        (self.folder / "plan.json").write_text("[]", "utf-8")
+        with self.assertRaises(SystemExit) as caught:
+            self.run_check()
+        self.assertIn("not a valid plan", str(caught.exception))
+
     def test_structure_errors_fail(self):
         bad = PAGE.replace("[description]", "[guess]").replace("read: image", "read: text-layer")
         self.write("page-002.md", bad)
@@ -296,6 +328,17 @@ class Planning(unittest.TestCase):
         self.assertIn("input and", text)
         self.assertIn("holds at most 20000", text)
         self.assertEqual(json.loads(Path("sourcetext/pages/paper/plan.json").read_text("utf-8"))["pdf_sha256"], SHA)
+
+    def test_replanning_over_a_broken_plan(self):
+        Path("paper.pdf").write_bytes(PDF)
+        Path("sourcetext/pages/paper").mkdir(parents=True)
+        Path("sourcetext/pages/paper/plan.json").write_text("[]", "utf-8")
+        self.fake_tables(["", "Words. " * 30])
+        self.fake_images()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sp.plan("paper.pdf", "paper"), 0)
+        self.assertIn("could not be read as a plan", out.getvalue())
 
     def test_garbled_and_ranges(self):
         self.assertFalse(sp.garbled("This is an ordinary paragraph of a born-digital paper with real words in it."))

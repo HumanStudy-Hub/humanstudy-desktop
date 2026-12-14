@@ -271,9 +271,13 @@ def plan(pdf, source):
     old = folder / "plan.json"
     if (_project() / old).is_file() or (_project() / old).is_symlink():
         try:
-            previous = json.loads(_read_inside(old)).get("pdf_sha256")
+            loaded = json.loads(_read_inside(old))
         except (ArchiveError, ValueError, OSError):
-            previous = None
+            loaded = None
+        if not isinstance(loaded, dict):
+            print("The previous plan.json could not be read as a plan; it is replaced.")
+            loaded = {}
+        previous = loaded.get("pdf_sha256")
         if previous and previous != digest:
             existing = sorted(p.name for p in _no_links(folder).glob("page-*.md"))
             print("The PDF changed since the last plan: %d existing page file(s) are now stale and fail `check` until"
@@ -309,7 +313,14 @@ def _load_plan(source):
     path = _page_dir(source) / "plan.json"
     if not (_project() / path).is_file() and not (_project() / path).is_symlink():
         raise ArchiveError("No plan yet: run `source_pages.py plan <pdf> --source %s` first." % source)
-    return json.loads(_read_inside(path))
+    try:
+        body = json.loads(_read_inside(path))
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("pages"), list) or not all(
+            isinstance(e, dict) and isinstance(e.get("page"), int) for e in body["pages"]):
+        raise ArchiveError("%s is not a valid plan: run `source_pages.py plan <pdf> --source %s` again." % (path, source))
+    return body
 
 
 def render(pdf, source, later=False, pages=None):
@@ -373,9 +384,14 @@ def parse_page(text):
             sections.append(current)
         elif current is not None:
             current[2].append(line)
+        elif TITLE_RE.match(line):
+            errors.append("a second '# Page' title line")
         else:
             m = FIELD_RE.match(line)
             if m:
+                if m.group(1) in fields:
+                    errors.append("header field %r given twice" % m.group(1))
+                    continue
                 fields[m.group(1)] = m.group(2)
             elif line.strip():
                 errors.append("text before the first section: %r" % line[:80])
@@ -444,13 +460,19 @@ def check(source, strict=False):
                         % (pdf or "the PDF", "is missing" if current is None else "changed"))
     planned = {e["page"]: e for e in plan.get("pages", [])}
     # Page files outside the plan (a shorter PDF re-planned) are stale, never silently ignored.
-    for path in sorted((root / folder).glob("page-*.md")):
+    for path in sorted((root / folder).iterdir()):
+        if path.name in ("plan.json", "index.json") or (path.name.startswith(".index.json.") and path.name.endswith(".tmp")):
+            continue
         m = PAGE_NAME_RE.fullmatch(path.name)
-        if not m:
-            problems.append("%s: not a page-file name (page-NNN.md / page-NNN.second.md)" % path.relative_to(root))
+        prel = path.relative_to(root)
+        if not m or path.name != page_file(source, int(m.group(1)), bool(m.group(2))).name:
+            problems.append("%s: not part of the archive (files here: plan.json, index.json, page-NNN.md, "
+                            "page-NNN.second.md)" % prel)
         elif int(m.group(1)) not in planned:
-            problems.append("%s: page %s is not in this PDF's plan (stale)" % (path.relative_to(root), int(m.group(1))))
+            problems.append("%s: page %s is not in this PDF's plan (stale)" % (prel, int(m.group(1))))
             stale.append(int(m.group(1)))
+        elif m.group(2) and not (root / page_file(source, int(m.group(1)))).exists():
+            problems.append("%s: a second reading without a first reading of page %s" % (prel, int(m.group(1))))
     for page, entry in sorted(planned.items()):
         path = root / page_file(source, page)
         if not path.is_file() and not path.is_symlink():
