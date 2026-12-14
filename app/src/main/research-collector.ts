@@ -316,14 +316,19 @@ export function createResearchCollector(options: Options) {
     if (!saved.ok) throw new Error(`Research content receipt failed (${saved.status}).`)
   }
   async function flush(): Promise<void> {
-    const flushOwner = ownerNow()
     if (flushing) return flushing
+    // The account this upload runs for: set once its credentials are known (auth.userId), else the account signed in
+    // when it starts sending. Errors are attributed to it, never to an account that signed in meanwhile.
+    let flushOwner: string | null = null
     flushing = (async () => {
       // Network waits never occupy the capture queue. A slow upload must not leave new user
       // interactions only in memory until a 20-second request timeout finishes.
       await chain
+      flushOwner = ownerNow()
       if (!options.allowed()) return
       let auth = await identity()
+      if (auth && options.ownerId && ownerNow() !== auth.userId) { flushOwner = null; return } // switched: send nothing
+      if (auth) flushOwner = auth.userId
       if (!auth) throw new Error('Research upload needs a valid sign-in. Saved records are kept on this device.')
       const root = await ownerDir(auth.userId)
       const who = await deliveryRequest(auth, '/auth/v1/user')

@@ -231,3 +231,20 @@ test('a server restarted without a visit reports a rejected row under its own vi
  assert.deepEqual(await readdir(join(f.root,'queue',OWNER,'rejected')), [id + '.json'])
  assert.ok([...f.events.values()].every(row => row.visit_id === VISIT))
 })
+
+test('an upload error belongs to the account the upload ran for; a switch before sending sends nothing', async () => {
+ const f = await setup()
+ // Credentials fail after another account signed in: the error is the first account's, not shown to the other.
+ const failing = f.make({ auth: async () => { f.state.owner = OTHER; throw Error('offline for the first account') } })
+ await failing.flush()
+ assert.equal(failing.error(), undefined, 'the account signed in now does not see it')
+ f.state.owner = OWNER
+ assert.match(failing.error() ?? '', /offline for the first account/)
+ // Credentials are the first account's but the signed-in account changed meanwhile: nothing is sent, no error.
+ f.state.owner = OWNER
+ const switching = f.make({ auth: async () => { const a = { supabaseUrl: 'https://db.test', supabaseKey: 'public-test', accessToken: OWNER, userId: OWNER }; f.state.owner = OTHER; return a } })
+ const before = f.events.size
+ await switching.flush()
+ assert.equal(f.events.size, before)
+ assert.equal(switching.error(), undefined)
+})

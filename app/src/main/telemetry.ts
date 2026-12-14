@@ -204,10 +204,13 @@ async function queueProjectSources(projectDir: string): Promise<void> {
 
 // ---- project ids ----------------------------------------------------------------------
 const projectIds = new Map<string, string>() // id -> absolute dir
-/** id -> the accounts (hashes) that opened the project in this run (main's project:read / create, never a lookup of a
- *  renderer-supplied path): "Download my data" exports a project's conversations only to an account that opened it. */
+/** id -> the accounts (hashes) that explicitly opened (telemetry:projectId from the open flow) or created the project in
+ *  this run, bound to the account signed in at that moment; never from a lookup or a background refresh. "Download my
+ *  data" exports a project's conversations only to an account that opened it. */
 const projectAccounts = new Map<string, Set<string>>()
 function noteProjectOwner(projectDir: string): void {
+  // projectIdFor may add the research id to project.json: only with research consent (never touched otherwise).
+  if (!getTelemetry().status().usage) return
   const who = signedInHash()
   const id = who ? projectIdFor(projectDir) : null
   if (!who || !id) return
@@ -416,7 +419,7 @@ const errorLine = (err: unknown): string =>
 const seenFiles = new Map<string, Set<string>>()
 /** Emits artifact.created / export.created for files that appear in an open project. */
 export function noteProjectFiles(snap: ProjectSnapshot): void {
-  noteProjectOwner(snap.dir) // called when main opens (reads) the project
+  // No ownership here: project:read also runs as a background refresh, which may follow an account switch.
   if (snap.tree.some(entry => entry.rel === 'protocol.json')) noteFsChange(snap.dir, 'protocol.json')
   if (snap.program) noteFsChange(snap.dir, 'program.json') // baseline version when the project opens
   const now = new Set([...snap.artifacts.map((f) => `artifacts/${f.name}`), ...snap.exports.map((f) => `exports/${f.name}`)])
@@ -966,6 +969,8 @@ export function registerTelemetry(): void {
   ipcMain.handle('telemetry:projectId', (_e, projectDir: string | null) => {
     rendererProjectDir = typeof projectDir === 'string' && projectDir ? resolve(projectDir) : undefined
     if (!rendererProjectDir || !t.status().usage) return null
+    // The explicit open (App.tsx openProject): the signed-in account opened this project. Projects-folder projects only.
+    if (inProjects(rendererProjectDir)) noteProjectOwner(rendererProjectDir)
     void queueProjectSources(rendererProjectDir).catch(() => undefined)
     return projectIdFor(rendererProjectDir)
   })

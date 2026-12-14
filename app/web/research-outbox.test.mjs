@@ -297,6 +297,15 @@ test('an ended scope is cleared across the origin; other accounts\' rows in othe
   assert.deepEqual(left(), ['other:other-scope', 'workspace:stale'])
   stored.clear(); row('other', 'other-scope')
 
+  // Rapid changes: every ended scope is cleaned even when the next change comes before the cleanup ran.
+  scope = 'r1'
+  const rapid = load()
+  row('workspace', 'r1'); row('elsewhere', 'r2')
+  scope = 'r2'; void rapid.refresh()
+  scope = 'r3'; await rapid.refresh()
+  await until(() => !left().some(x => x.endsWith(':r1') || x.endsWith(':r2')))
+  assert.deepEqual(left(), ['other:other-scope'])
+
   // Suspending (consent switched off in this tab) ends this page's scope the same way.
   scope = 'third'
   const suspended = load()
