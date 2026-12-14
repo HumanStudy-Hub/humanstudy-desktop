@@ -50,8 +50,8 @@ test('an own key chosen in Settings drives the assistant through the proxy, neve
   assert.deepEqual(cfg2.enabled_providers, ['anthropic'])
   await k2.dispose()
 
-  // The key was removed: back to hosted access.
-  m.setOwnKeyResolver(() => undefined)
+  // The choice was cleared (Settings, or its key removed): back to hosted access.
+  delete process.env.HUMANSTUDY_OWN_PROVIDER
   const k3 = new m.OpencodeKernel({ binary: '/bin/true' })
   const cfg3 = JSON.parse(k3.configContent())
   assert.equal(cfg3.model, 'humanstudy/anthropic/claude-haiku-5.5')
@@ -68,18 +68,18 @@ test('the proxy requires its token, adds the key in the provider header and drop
     seen.push({ url, headers: init.headers, body: init.body ? Buffer.from(init.body).toString() : '' })
     return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  for (const [provider, upstream, header, value] of [
-    ['anthropic', 'https://api.anthropic.com/v1/messages', 'x-api-key', FAKE_KEY],
-    ['openai', 'https://api.openai.com/v1/messages', 'authorization', `Bearer ${FAKE_KEY}`],
-    ['google', 'https://generativelanguage.googleapis.com/v1beta/messages', 'x-goog-api-key', FAKE_KEY],
-    ['openrouter', 'https://openrouter.ai/api/v1/messages', 'authorization', `Bearer ${FAKE_KEY}`],
+  for (const [provider, path, upstream, header, value] of [
+    ['anthropic', '/messages', 'https://api.anthropic.com/v1/messages', 'x-api-key', FAKE_KEY],
+    ['openai', '/chat/completions', 'https://api.openai.com/v1/chat/completions', 'authorization', `Bearer ${FAKE_KEY}`],
+    ['google', '/models/gemini-3.5-flash:streamGenerateContent?alt=sse', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse', 'x-goog-api-key', FAKE_KEY],
+    ['openrouter', '/chat/completions', 'https://openrouter.ai/api/v1/chat/completions', 'authorization', `Bearer ${FAKE_KEY}`],
   ]) {
     const proxy = await m.startOwnKeyProxy(provider, fakeFetch)
     t.after(() => proxy.close())
-    const denied = await fetch(proxy.baseURL + '/messages', { method: 'POST', headers: { 'x-api-key': 'wrong' }, body: '{}' })
+    const denied = await fetch(proxy.baseURL + path, { method: 'POST', headers: { 'x-api-key': 'wrong' }, body: '{}' })
     assert.equal(denied.status, 401)
     const auth = provider === 'anthropic' ? { 'x-api-key': proxy.token } : provider === 'google' ? { 'x-goog-api-key': proxy.token } : { authorization: `Bearer ${proxy.token}` }
-    const ok = await fetch(proxy.baseURL + '/messages', { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"q":1}' })
+    const ok = await fetch(proxy.baseURL + path, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"q":1}' })
     assert.equal(ok.status, 200)
     assert.deepEqual(await ok.json(), { ok: true })
     const last = seen.at(-1)
@@ -87,6 +87,13 @@ test('the proxy requires its token, adds the key in the provider header and drop
     assert.equal(last.headers[header], value)
     assert.equal(last.body, '{"q":1}')
     for (const [name, v] of Object.entries(last.headers)) assert.ok(!String(v).includes(proxy.token), `token leaked in ${name}`)
+    // Only model calls and the model list: other account resources are refused without contacting the provider.
+    const n = seen.length
+    for (const [method, other] of [['GET', '/files'], ['POST', '/batches'], ['DELETE', '/models']]) {
+      const r = await fetch(proxy.baseURL + other, { method, headers: auth })
+      assert.ok([403, 405].includes(r.status), `${provider} ${method} ${other} -> ${r.status}`)
+    }
+    assert.equal(seen.length, n)
   }
   // A removed key stops the next call with a plain message, without contacting the provider.
   key = undefined
@@ -97,4 +104,17 @@ test('the proxy requires its token, adds the key in the provider header and drop
   assert.equal(missing.status, 401)
   assert.match((await missing.json()).error.message, /Settings > Models/)
   assert.equal(seen.length, n)
+})
+
+test('provider errors reach the assistant without the key', async t => {
+  const m = await load(t)
+  m.setOwnKeyResolver(() => FAKE_KEY)
+  const proxy = await m.startOwnKeyProxy('openai', async () => new Response(JSON.stringify({ error: { message: `Incorrect API key provided: ${FAKE_KEY}. Also AIzaSyA1234567890abcdefghijklmnop` } }), { status: 401, headers: { 'content-type': 'application/json', 'x-echo': FAKE_KEY } }))
+  t.after(() => proxy.close())
+  const r = await fetch(proxy.baseURL + '/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${proxy.token}` }, body: '{}' })
+  assert.equal(r.status, 401)
+  const text = await r.text()
+  assert.ok(!text.includes(FAKE_KEY) && !text.includes('AIzaSy'), text)
+  assert.match(text, /redacted/)
+  assert.ok(!(r.headers.get('x-echo') ?? '').includes(FAKE_KEY))
 })

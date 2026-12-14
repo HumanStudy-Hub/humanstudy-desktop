@@ -43,8 +43,9 @@ export function storedKey(id: ProviderId): string | undefined {
   const p = PROVIDERS.find((x) => x.id === id)
   if (!p) return undefined
   const enc = readStore()[id]
-  const key = enc && safeStorage.isEncryptionAvailable() ? decrypt(enc) : null
-  return key || inherited[p.env] || undefined
+  // A saved key that cannot be read fails closed (the proxy asks to replace it); never a different credential.
+  if (enc) return (safeStorage.isEncryptionAvailable() ? decrypt(enc) : null) || undefined
+  return inherited[p.env] || undefined
 }
 setOwnKeyResolver((id) => storedKey(id))
 
@@ -52,7 +53,8 @@ setOwnKeyResolver((id) => storedKey(id))
  *  Otherwise a stored key never enters the environment the assistant's shell inherits. */
 export function applyCredentials(): void {
   for (const p of PROVIDERS) {
-    const key = devKeys() ? storedKey(p.id) : undefined
+    // The developer path has only ever used OpenRouter from the environment; researchers' other keys stay out of it.
+    const key = devKeys() && p.id === 'openrouter' ? storedKey(p.id) : undefined
     if (key) process.env[p.env] = key
     else delete process.env[p.env]
   }

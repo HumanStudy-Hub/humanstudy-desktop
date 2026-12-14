@@ -279,7 +279,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         </div>
       )}
 
-      {account?.modelAccess === 'none' && (
+      {account?.modelAccess === 'none' && !ownKey && (
         <div className="signin-card" role="note">
           <strong>{t(account.signedIn ? 'chat.need_code' : 'chat.need_signin')}</strong>
           <p className="muted small">
@@ -292,14 +292,14 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
           </div>
         </div>
       )}
-      {account?.modelAccess !== 'none' && agreement === 'needed' && (
+      {(account?.modelAccess !== 'none' || ownKey) && agreement === 'needed' && (
         <div className="agreement-lock" role="note">
           <span>{t('chat.agree_lock')}</span>
           <span aria-hidden> · </span>
           <button className="link" onClick={onReview}>{t('chat.review')}</button>
         </div>
       )}
-      {account?.modelAccess === 'none' || agreement === 'needed' ? null : (
+      {(account?.modelAccess === 'none' && !ownKey) || agreement === 'needed' ? null : (
       <div className="composer">
         {native.notice&&<p className="native-notice" role="status">{native.notice}</p>}
         {slash!==null&&<div className="command-menu" role="listbox" aria-label="OpenCode commands">{commands.map((c,i)=><button type="button" role="option" aria-selected={i===commandPick} key={c.name} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(c.name==='help'){setDraft('/');focus();return}void native.execute('/'+c.name);setDraft('')}}><strong>/{c.name}</strong><span>{c.label}</span><small>{c.description}</small></button>)}{!commands.length&&<p>No matching command</p>}</div>}

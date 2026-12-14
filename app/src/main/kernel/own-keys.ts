@@ -10,14 +10,20 @@ import { Readable } from 'node:stream'
 export type OwnProviderId = 'openai' | 'anthropic' | 'google' | 'openrouter'
 
 /** opencode's provider ids, the SDK's default base URL and the header that carries the key. */
-export const OWN_PROVIDERS: Record<OwnProviderId, { label: string; upstream: string; auth: (key: string) => Record<string, string> }> = {
-  openai: { label: 'OpenAI', upstream: 'https://api.openai.com/v1', auth: (key) => ({ authorization: `Bearer ${key}` }) },
-  anthropic: { label: 'Anthropic', upstream: 'https://api.anthropic.com/v1', auth: (key) => ({ 'x-api-key': key }) },
-  google: { label: 'Google Gemini', upstream: 'https://generativelanguage.googleapis.com/v1beta', auth: (key) => ({ 'x-goog-api-key': key }) },
-  openrouter: { label: 'OpenRouter', upstream: 'https://openrouter.ai/api/v1', auth: (key) => ({ authorization: `Bearer ${key}` }) },
+/** `allow`: the only method + path pairs the proxy forwards (model calls and the model list), so the token the
+ *  kernel holds cannot reach the account's other API resources. */
+export const OWN_PROVIDERS: Record<OwnProviderId, { label: string; upstream: string; auth: (key: string) => Record<string, string>; allow: RegExp[] }> = {
+  openai: { label: 'OpenAI', upstream: 'https://api.openai.com/v1', auth: (key) => ({ authorization: `Bearer ${key}` }),
+    allow: [/^POST \/(chat\/completions|responses)$/, /^GET \/models$/] },
+  anthropic: { label: 'Anthropic', upstream: 'https://api.anthropic.com/v1', auth: (key) => ({ 'x-api-key': key }),
+    allow: [/^POST \/messages(\/count_tokens)?$/, /^GET \/models$/] },
+  google: { label: 'Google Gemini', upstream: 'https://generativelanguage.googleapis.com/v1beta', auth: (key) => ({ 'x-goog-api-key': key }),
+    allow: [/^POST \/models\/[\w.-]+:(generateContent|streamGenerateContent|countTokens)$/, /^GET \/models$/] },
+  openrouter: { label: 'OpenRouter', upstream: 'https://openrouter.ai/api/v1', auth: (key) => ({ authorization: `Bearer ${key}` }),
+    allow: [/^POST \/(chat\/completions|responses|messages)$/, /^GET \/models$/] },
 }
 export const OWN_PROVIDER_IDS = Object.keys(OWN_PROVIDERS) as OwnProviderId[]
-export const isOwnProvider = (id: unknown): id is OwnProviderId => typeof id === 'string' && id in OWN_PROVIDERS
+export const isOwnProvider = (id: unknown): id is OwnProviderId => typeof id === 'string' && Object.prototype.hasOwnProperty.call(OWN_PROVIDERS, id)
 
 /** Set once by the main process (credentials.ts); the kernel module never imports Electron. */
 let resolver: (id: OwnProviderId) => string | undefined = () => undefined
@@ -48,19 +54,27 @@ function presented(req: IncomingMessage): string | undefined {
   return undefined
 }
 
+/** The body, or null when it is over the limit (the rest is read and dropped, so the 413 still reaches the caller). */
 function readBody(req: IncomingMessage): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
     req.on('data', (c: Buffer) => {
       size += c.length
-      if (size > MAX_REQUEST_BYTES) { resolve(null); req.destroy(); return }
-      chunks.push(c)
+      if (size <= MAX_REQUEST_BYTES) chunks.push(c)
+      else chunks.length = 0
     })
-    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('end', () => resolve(size > MAX_REQUEST_BYTES ? null : Buffer.concat(chunks)))
     req.on('error', reject)
   })
 }
+
+const KEY_SHAPES = /\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|sk-ant-[A-Za-z0-9_-]{8,}|sk-or-[A-Za-z0-9_-]{8,})/g
+/** A provider's error text without the key or anything shaped like one (some echo a masked key back). */
+export function redactKey(text: string, key: string): string {
+  return (key ? text.split(key).join('[redacted]') : text).replace(KEY_SHAPES, '[redacted]')
+}
+const ERROR_BODY_LIMIT = 64 * 1024
 
 export interface OwnKeyProxy { baseURL: string; token: string; close(): void }
 
@@ -76,15 +90,17 @@ export async function startOwnKeyProxy(provider: OwnProviderId, fetchImpl: typeo
       try {
         if (presented(req) !== token) { res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}'); return }
         if (req.method !== 'GET' && req.method !== 'POST') { res.writeHead(405).end(); return }
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+        if (!spec.allow.some((r) => r.test(`${req.method} ${url.pathname}`))) {
+          res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'Only model calls are allowed with your own key.' } }))
+          return
+        }
         const key = ownKey(provider)
         if (!key) {
           res.writeHead(401, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ error: { message: `No ${spec.label} API key is saved. Add it in Settings > Models.` } }))
+          res.end(JSON.stringify({ error: { message: `Your ${spec.label} API key is missing or could not be read. Add or replace it in Settings > Models.` } }))
           return
         }
-        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-        // Only paths under the provider's API; never an absolute URL or a climb out of it.
-        if (url.pathname.includes('..')) { res.writeHead(400).end(); return }
         const target = spec.upstream + url.pathname + url.search
         const headers: Record<string, string> = {}
         for (const [name, value] of Object.entries(req.headers)) {
@@ -100,7 +116,14 @@ export async function startOwnKeyProxy(provider: OwnProviderId, fetchImpl: typeo
         }
         const response = await fetchImpl(target, { method: req.method, headers, body: body as BodyInit | undefined, redirect: 'error', signal: abort.signal })
         const out: Record<string, string> = {}
-        response.headers.forEach((value, name) => { if (!HOP_HEADERS.has(name) && name !== 'content-encoding') out[name] = value })
+        response.headers.forEach((value, name) => { if (!HOP_HEADERS.has(name) && name !== 'content-encoding') out[name] = redactKey(value, key) })
+        if (!response.ok) {
+          // An error is small: read it whole and take the key out before it reaches the conversation or telemetry.
+          const text = redactKey((await response.text()).slice(0, ERROR_BODY_LIMIT), key)
+          delete out['content-length']
+          res.writeHead(response.status, out).end(text)
+          return
+        }
         res.writeHead(response.status, out)
         if (!response.body) { res.end(); return }
         Readable.fromWeb(response.body as import('node:stream/web').ReadableStream).on('error', () => res.destroy()).pipe(res)

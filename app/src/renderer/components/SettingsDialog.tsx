@@ -18,6 +18,8 @@ interface Props {
   onClose(): void
   /** Hidden developer path (HUMANSTUDY_DEV_KEYS=1): own provider keys. */
   devKeys?: boolean
+  /** Own API keys can be used (desktop only). */
+  ownKeys?: boolean
   onReviewAgreement(): void
 }
 
@@ -35,7 +37,7 @@ const MODELS: [string, string, string][] = [
   ['deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', 'settings.model_deepseek'],
 ]
 
-export function SettingsDialog({ initialSection, settings, onChange, account, onAccount, onClose, devKeys, onReviewAgreement }: Props) {
+export function SettingsDialog({ initialSection, settings, onChange, account, onAccount, onClose, devKeys, ownKeys, onReviewAgreement }: Props) {
   const [section, setSection] = useState<Section>(initialSection ?? 'general')
   const dialog = useRef<HTMLDivElement>(null)
 
@@ -86,7 +88,7 @@ export function SettingsDialog({ initialSection, settings, onChange, account, on
           ) : section === 'general' ? (
             <General settings={settings} onChange={onChange} />
           ) : (
-            <Models settings={settings} onChange={onChange} account={account} onAccount={onAccount} devKeys={Boolean(devKeys)} />
+            <Models settings={settings} onChange={onChange} account={account} onAccount={onAccount} devKeys={Boolean(devKeys)} ownKeys={Boolean(ownKeys || devKeys)} />
           )}
         </div>
       </div>
@@ -206,12 +208,14 @@ function Models({
   account,
   onAccount,
   devKeys,
+  ownKeys,
 }: {
   settings: Settings
   onChange(p: Partial<Settings>): void
   account: AccountStatus | null
   onAccount(a: AccountStatus): void
   devKeys: boolean
+  ownKeys: boolean
 }) {
   const hosted = account?.models?.length ? account.models : null
   const list = hosted ? MODELS.filter(([id]) => hosted.includes(id)) : MODELS
@@ -219,7 +223,9 @@ function Models({
     <section>
       <h2>{t('settings.models')}</h2>
       <p className="muted settings-lead">{t('settings.models_lead')}</p>
-      {!devKeys ? <p>{t('settings.model_fixed', { model: MODELS.find(([id]) => id === settings.model)?.[1] ?? settings.model })}</p> : <>
+      {account?.ownKey ? <p>{t('settings.own_active', { provider: PROVIDER_LABELS[account.ownKey.provider], model: account.ownKey.model ?? t('settings.own_model_placeholder') })}</p>
+        : !devKeys ? <p>{t('settings.model_fixed', { model: MODELS.find(([id]) => id === settings.model)?.[1] ?? settings.model })}</p> : null}
+      {devKeys && <>
       <h3>{t('settings.default_model')}</h3>
       <div className="model-list" role="radiogroup" aria-label={t('settings.default_model')}>
         {list.map(([id, name, hint]) => (
@@ -234,14 +240,16 @@ function Models({
       </div>
       <DevModel settings={settings} onChange={onChange} />
       </>}
-      <OwnKeys settings={settings} onChange={onChange} onAccount={onAccount} />
+      {ownKeys ? <OwnKeys settings={settings} onChange={onChange} onAccount={onAccount} devKeys={devKeys} /> : <p className="muted small">{t('settings.own_desktop_only')}</p>}
     </section>
   )
 }
 
 /** The researcher's own API keys (OpenAI, Anthropic, Google Gemini, OpenRouter). Choosing one makes the assistant
  *  use it, with a model of the researcher's choice; simulations keep using hosted access. */
-function OwnKeys({ settings, onChange, onAccount }: { settings: Settings; onChange(p: Partial<Settings>): void; onAccount(a: AccountStatus): void }) {
+const PROVIDER_LABELS: Record<ProviderStatus['id'], string> = { anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google Gemini', openrouter: 'OpenRouter' }
+
+function OwnKeys({ settings, onChange, onAccount, devKeys }: { settings: Settings; onChange(p: Partial<Settings>): void; onAccount(a: AccountStatus): void; devKeys: boolean }) {
   const [providers, setProviders] = useState<ProviderStatus[] | null>(null)
   const [editing, setEditing] = useState<ProviderStatus['id'] | null>(null)
   const [key, setKey] = useState('')
@@ -266,7 +274,8 @@ function OwnKeys({ settings, onChange, onAccount }: { settings: Settings; onChan
       setKey('')
       // A new key is used for the assistant at once unless another own key is already chosen; removing the
       // chosen key returns the assistant to the hosted model.
-      if (value && !settings.ownProvider) onChange({ ownProvider: id, ownModel: '' })
+      // (The developer path keeps its environment OpenRouter key separate: no automatic choice there.)
+      if (value && !settings.ownProvider && !devKeys) onChange({ ownProvider: id, ownModel: '' })
       if (!value && settings.ownProvider === id) onChange({ ownProvider: '', ownModel: '' })
       refreshAccount()
     } catch (e) {

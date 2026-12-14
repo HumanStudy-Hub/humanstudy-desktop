@@ -46,8 +46,12 @@ function sanitize(raw: Partial<Settings>, base: Settings): Settings {
   // empty provider clears the choice).
   // Only a patch that names a field changes it.
   if ('ownProvider' in raw) {
+    const before = s.ownProvider
     if (isOwnProvider(raw.ownProvider)) s.ownProvider = raw.ownProvider
-    else { delete s.ownProvider; delete s.ownModel }
+    else delete s.ownProvider
+    // A model belongs to its provider.
+    if (s.ownProvider !== before && !('ownModel' in raw)) delete s.ownModel
+    if (!s.ownProvider) delete s.ownModel
   }
   if ('ownModel' in raw) {
     const model = typeof raw.ownModel === 'string' ? raw.ownModel.trim() : ''

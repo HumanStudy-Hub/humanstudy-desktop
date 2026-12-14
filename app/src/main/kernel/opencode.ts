@@ -237,10 +237,12 @@ export class OpencodeKernel implements Kernel {
     // The researcher's own API key, chosen in Settings, wins over hosted access for the assistant; the model is
     // theirs to choose (empty: the provider's default). Simulations keep using hosted access.
     const own = opts.provider === undefined ? process.env.HUMANSTUDY_OWN_PROVIDER : undefined
-    if (isOwnProvider(own) && ownKey(own)) {
+    if (isOwnProvider(own)) {
       this.own = own
       this.provider = own
       this.model = opts.model ?? process.env.HUMANSTUDY_OWN_MODEL ?? ''
+      // A chosen key that cannot be read fails closed in the proxy (it says to replace the key) rather than
+      // silently moving the conversation to hosted access.
     }
     this.readyTimeoutMs = opts.readyTimeoutMs ?? 30_000
     this.permission = opts.permission ?? (process.env.HUMANSTUDY_PERMISSION === 'ask' ? 'ask' : 'project')
@@ -408,7 +410,7 @@ export class OpencodeKernel implements Kernel {
     if (s.stopping) throw new Error('Wait for this conversation to stop before starting another turn.')
     if (s.buildLookup) throw new Error('The Build is already checking available models.')
     const selected = s.selection?.model
-    let model = selected ?? (this.provider ? { providerID: this.provider, modelID: this.model } : undefined)
+    let model = selected ?? (this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined)
     if (options?.purpose === 'build' && (selected?.providerID ?? this.provider) === HOSTED_PROVIDER) {
       const lookup = new AbortController()
       s.buildLookup = lookup
@@ -515,7 +517,7 @@ export class OpencodeKernel implements Kernel {
     if (turn) {
       if (s.stopping) throw new Error('Wait for this conversation to stop before starting another turn.')
       if (s.buildLookup) throw new Error('The Build is already checking available models.')
-      s.turnModel = s.selection?.model ?? (this.provider ? { providerID: this.provider, modelID: this.model } : undefined)
+      s.turnModel = s.selection?.model ?? (this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined)
       s.turnBaseline = new Set(s.roles.keys()); s.inFlight = true; s.awaitingAssistant = true; s.expectUserIdentity = request.operation!=='compact'; s.failed = false
       s.lastActivity = this.clock(); s.lastProbe = 0; s.idleSince = undefined; s.stalled = false
       s.lastAutoReject = undefined
@@ -997,6 +999,14 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       proc.kill('SIGKILL')
       const tail = redact(server.stderrTail).trim().split('\n').slice(-5).join('\n')
       throw new Error(`${(err as Error).message}${tail ? `\nopencode output:\n${tail}` : ''}`)
+    }
+    // An own key without a chosen model: use opencode's default model for that provider, so every turn names a real model.
+    if (this.own && !this.model) {
+      try {
+        const info = await (await this.request(server, 'GET', '/provider')).json() as { default?: Record<string, unknown> }
+        const id = info.default?.[this.own]
+        if (typeof id === 'string' && id) this.model = id
+      } catch { /* opencode then chooses its own default */ }
     }
     return server
   }

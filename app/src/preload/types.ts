@@ -471,6 +471,8 @@ export interface AppInfo {
   home?: string
   /** HUMANSTUDY_DEV_KEYS=1: developer path with own provider keys and kernel details. Hidden by default. */
   devKeys?: boolean
+  /** Own API keys can be used (desktop only). */
+  ownKeys?: boolean
 }
 
 export interface SupportRequest {

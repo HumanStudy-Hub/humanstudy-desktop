@@ -115,8 +115,9 @@ export default function App() {
   const [research, setResearch] = useState<TelemetryStatus | null>(null)
   const [reviewing, setReviewing] = useState(false)
   const [devKeys, setDevKeys] = useState(false)
+  const [ownKeys, setOwnKeys] = useState(false)
   useEffect(() => {
-    window.humanstudy.app.info().then((i) => setDevKeys(Boolean(i.devKeys))).catch(() => undefined)
+    window.humanstudy.app.info().then((i) => { setDevKeys(Boolean(i.devKeys)); setOwnKeys(Boolean(i.ownKeys)) }).catch(() => undefined)
   }, [])
   const agreed = Boolean(research?.decided && research.usage && research.content)
   const hasAccess = account?.modelAccess === 'hosted' || (devKeys && account?.modelAccess === 'own-key') || Boolean(account?.ownKey)
@@ -551,6 +552,7 @@ export default function App() {
       onAccount={setAccount}
       onClose={closeSettings}
       devKeys={devKeys}
+      ownKeys={ownKeys}
       onReviewAgreement={() => {
         setSettingsOpen(null)
         setReviewing(true)
@@ -689,7 +691,8 @@ export default function App() {
               onWorkspaceChange={cacheWorkspace}
               onRecheck={recheck}
               onRunSimulation={approval => sendInWorkspace(approval, session.busy ? session.enqueue : session.send)}
-              canRun={Boolean(hasAccess)}
+              // Simulations use hosted access (or the developer key), never the researcher's own assistant key.
+              canRun={Boolean(hasAccess && (account?.modelAccess === 'hosted' || (devKeys && account?.modelAccess === 'own-key')))}
               onSendAgent={text => sendInWorkspace(text, session.busy ? session.enqueue : session.send)}
               onStopAgent={() => void session.abort()}
               assistantModel={settings?.model ?? ''}

@@ -90,6 +90,8 @@ export function getAccount(): Account {
 /** The provider and model the researcher chose for their own API key, when that key is saved. */
 export function ownChoice(): { provider: OwnProviderId; model?: string } | null {
   const s = getSettings()
+  // Desktop only: in the cloud workspace the assistant could read the key's encryption key (see index.ts ownKeys).
+  if (process.env.HUMANSTUDY_RESEARCH_SURFACE === 'web' && process.env.HUMANSTUDY_DEV_KEYS !== '1') return null
   if (!s.ownProvider || !providers().some((p) => p.id === s.ownProvider && p.configured)) return null
   return { provider: s.ownProvider, ...(s.ownModel ? { model: s.ownModel } : {}) }
 }

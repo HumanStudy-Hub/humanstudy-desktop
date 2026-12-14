@@ -182,9 +182,20 @@ const shutdown = createShutdown({
     dialog.showErrorBox('Your conversation could not be saved', 'The app stayed open. Check free disk space and project folder access, then try quitting again.')
   },
 })
+/** Which account pays for a kernel's model calls: the hosted allowance or the researcher's own key for one
+ *  provider. A conversation never continues on a different route than the one it started on. */
+const kernelRoute = new WeakMap<Kernel, string>()
+const currentRoute = (): string => process.env.HUMANSTUDY_OWN_PROVIDER ? `own:${process.env.HUMANSTUDY_OWN_PROVIDER}` : process.env.HUMANSTUDY_PROVIDER || 'none'
+function assertSameRoute(id: string): void {
+  syncAccess()
+  const route = kernelRoute.get(kernelFor(id))
+  if (route !== undefined && route !== currentRoute())
+    throw new Error("The assistant's model source changed in Settings (your own API key or the hosted model). Start a new conversation to use it; this one stays as it is.")
+}
 function currentKernel(): Kernel {
   if (!kernel) {
     kernel = loadKernel()
+    kernelRoute.set(kernel, currentRoute())
     allKernels.add(kernel)
     kernel.onEvent((e: KernelEvent) => {
       // A cancelled quit must leave queued prompts in place rather than dispatching them
@@ -1079,6 +1090,7 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('settings:providers', () => providers())
   ipcMain.handle('settings:setKey', (_e, id: 'openai' | 'anthropic' | 'google' | 'openrouter', key: string) => {
+    if (webRuntime && process.env.HUMANSTUDY_DEV_KEYS !== '1' && key) throw new Error('Own API keys are available in the desktop app only.')
     const r = setKey(id, key)
     markKernelStale()
     syncAccess()
@@ -1252,6 +1264,7 @@ app.whenReady().then(() => {
 
   const sendToKernel = async (id: string, text: string, workspace?: WorkspaceContext, action?: unknown) => {
     if (shutdown.closing()) throw new Error('The app is saving before closing. Please wait.')
+    assertSameRoute(id)
     const k = kernelFor(id)
     // A simulation approval only reaches the agent when the package can run (the Simulation tab checks
     // the same; this is the second line of defence).
@@ -1368,6 +1381,7 @@ app.whenReady().then(() => {
     const ref = actionRef(action)
     if (!request || typeof request.operation !== 'string') throw Error('Choose an OpenCode action.')
     if (shutdown.closing() && NATIVE_MUTATIONS.has(request.operation)) throw Error('The app is saving before closing.')
+    if (NATIVE_TURNS.has(request.operation)) assertSameRoute(sid)
     const k=kernelFor(sid)
     if (!k.native) throw Error('This action needs the OpenCode kernel. It is unavailable in mock mode.')
     let operation=request
@@ -1473,6 +1487,9 @@ app.whenReady().then(() => {
     kernelPath: managedBinary() ?? kernelBinary() ?? undefined,
     home: app.getPath('home'),
     devKeys: process.env.HUMANSTUDY_DEV_KEYS === '1',
+    // Own API keys are desktop-only: in the cloud workspace the assistant runs as the same user that holds the
+    // key's encryption key, so the loopback proxy would not keep the key from it.
+    ownKeys: !webRuntime,
   }))
 
   ipcMain.handle('updates:status', () => updateStatus())
