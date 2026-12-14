@@ -389,6 +389,14 @@ rmSync(project, { recursive: true, force: true })
   route = 'own:openai'
   await assert.rejects(refusing.resume(dir, th.id), /model source changed/)
   assert.equal(starts, n)
+  // After a restart (fresh manager, no session knowledge) the transcript's own route still decides.
+  const fresh = new T.ThreadManager({ kernelName: () => 'mock', route: () => 'own:openai', start: async () => 'y', resume: async () => null }, () => undefined, { saveDelayMs: 1 })
+  await assert.rejects(fresh.resume(dir, th.id), /model source changed/)
+  // Settings changing while a resume is awaited: the replacement session is refused, never given the transcript.
+  let live = 'humanstudy'
+  const racing = new T.ThreadManager({ kernelName: () => 'mock', route: () => live, resume: async () => null,
+    start: async () => { live = 'own:anthropic'; return 'z' } }, () => undefined, { saveDelayMs: 1 })
+  await assert.rejects(racing.resume(dir, th.id), /model source changed/)
   rmSync(dir, { recursive: true, force: true })
 }
 console.log('threads ok')

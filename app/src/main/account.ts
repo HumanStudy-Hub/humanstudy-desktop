@@ -4,7 +4,7 @@ import { app, safeStorage } from 'electron'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { providers } from './credentials'
+import { ownKeysPlatform, providers } from './credentials'
 import type { OwnProviderId } from './kernel/own-keys'
 import { getSettings } from './settings'
 import { execFileSync } from 'node:child_process'
@@ -92,6 +92,7 @@ export function ownChoice(): { provider: OwnProviderId; model?: string } | null 
   const s = getSettings()
   // Desktop only: in the cloud workspace the assistant could read the key's encryption key (see index.ts ownKeys).
   if (process.env.HUMANSTUDY_RESEARCH_SURFACE === 'web' && process.env.HUMANSTUDY_DEV_KEYS !== '1') return null
+  if (!ownKeysPlatform()) return null
   // The choice alone decides, not whether its key is readable: an unreadable key fails closed (the proxy asks to
   // replace it) instead of moving the assistant to hosted access. Removing the key in Settings clears the choice.
   if (!s.ownProvider) return null

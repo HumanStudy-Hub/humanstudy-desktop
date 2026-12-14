@@ -244,6 +244,8 @@ function normalize(raw: unknown, id: string): Thread {
   if (o.archived === true) t.archived = true
   if (o.nativeSelection && typeof o.nativeSelection === 'object') t.nativeSelection = structuredClone(o.nativeSelection) as NativeSelection
   if (o.titleSource === 'auto' || o.titleSource === 'kernel' || o.titleSource === 'user') t.titleSource = o.titleSource
+  // The route a conversation started on travels with its transcript, so a lost route index cannot move it.
+  if (typeof o.route === 'string' && o.route) t.route = o.route
   return t
 }
 
@@ -361,7 +363,6 @@ export class ThreadManager {
     let sid: string | null = null
     // A lost session starts anew below; a route refusal is never treated as a lost session.
     if (t.kernelSessionId) sid = await this.host.resume(dir, t.kernelSessionId).catch((e: unknown) => { if (e instanceof Error && e.message === ROUTE_CHANGED) throw e; return null })
-    if (now && !t.route) t.route = now // older conversations adopt the route they resume on
     if (!sid) {
       sid = await this.host.start(dir)
       if (t.messages.length > 0) {
@@ -369,6 +370,14 @@ export class ThreadManager {
         this.needsContext.add(sid)
       }
     }
+    // Settings may have changed while the resume or start was awaited: the session must still be on the route
+    // the conversation belongs to (and on the one checked above), or it is refused before any replay.
+    const after = this.host.route?.()
+    if ((now ?? undefined) !== (after ?? undefined) || (was && after && was !== after)) {
+      this.needsContext.delete(sid)
+      throw new Error(ROUTE_CHANGED)
+    }
+    if (after && !t.route) t.route = after // older conversations adopt the route they resume on
     this.bySession.delete(t.kernelSessionId)
     t.kernelSessionId = sid
     t.kernel = this.host.kernelName()
