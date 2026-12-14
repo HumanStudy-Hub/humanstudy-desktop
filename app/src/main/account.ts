@@ -92,13 +92,15 @@ export function ownChoice(): { provider: OwnProviderId; model?: string } | null 
   const s = getSettings()
   // Desktop only: in the cloud workspace the assistant could read the key's encryption key (see index.ts ownKeys).
   if (process.env.HUMANSTUDY_RESEARCH_SURFACE === 'web' && process.env.HUMANSTUDY_DEV_KEYS !== '1') return null
-  if (!s.ownProvider || !providers().some((p) => p.id === s.ownProvider && p.configured)) return null
+  // The choice alone decides, not whether its key is readable: an unreadable key fails closed (the proxy asks to
+  // replace it) instead of moving the assistant to hosted access. Removing the key in Settings clears the choice.
+  if (!s.ownProvider) return null
   return { provider: s.ownProvider, ...(s.ownModel ? { model: s.ownModel } : {}) }
 }
 
 export function applyAccount(): string {
   const settings = getSettings()
-  const own = ownChoice()
+  const own = getAccount().status().ownKey ?? null
   const hosted = getAccount().hostedAccess(settings.model)
   const devKey = process.env.HUMANSTUDY_DEV_KEYS === '1' && Boolean(process.env.OPENROUTER_API_KEY)
   if (hosted) {

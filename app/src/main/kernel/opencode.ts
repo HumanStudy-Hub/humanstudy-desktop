@@ -511,7 +511,7 @@ export class OpencodeKernel implements Kernel {
       const hash=createHash('sha256').update(JSON.stringify(history)).digest('hex')
       if(request.input?.previewHash!==hash)throw Error('Review the current conversation before sharing. It may have changed since the preview opened.')
     }
-    const defaults = { providerID: this.provider, modelID: this.model }
+    const defaults = this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined
     const route = nativeRoute(sessionId, request, s.selection ?? {}, defaults)
     const turn = NATIVE_TURNS.has(request.operation)
     if (turn) {
@@ -1661,6 +1661,7 @@ function redact(s: string): string {
   return s
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
     .replace(/\b(sk|pk|rk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
     .replace(/("?(?:api[_-]?key|apiKey|password|token|secret)"?\s*[:=]\s*)"?[^"\s,}]+"?/gi, '$1[redacted]')
 }
 

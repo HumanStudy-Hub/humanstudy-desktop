@@ -235,7 +235,8 @@ export function createAccount(deps: AccountDeps) {
       keyExpiresAt: unlocked ? k.expiresAt : undefined,
       server,
       modelAccess: deps.hasOwnKey() ? 'own-key' : unlocked ? 'hosted' : 'none',
-      ...(ownChoice() ? { ownKey: ownChoice()! } : {}),
+      // Signed in only: consent to the research data and the account the pilot attributes it to come first.
+      ...(s && ownChoice() ? { ownKey: ownChoice()! } : {}),
       ...(cachedConfig()?.models.length ? { models: cachedConfig()?.models } : {}),
     }
   }

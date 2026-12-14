@@ -123,6 +123,15 @@ export default function App() {
   const hasAccess = account?.modelAccess === 'hosted' || (devKeys && account?.modelAccess === 'own-key') || Boolean(account?.ownKey)
   const agentReady = Boolean(hasAccess && agreed)
   const session = useSession(project?.dir ?? null, agentReady)
+  // A change of model source (own key <-> hosted, or another provider) applies to new conversations; an empty one
+  // is replaced at once, so "start a new conversation" is never a dead end.
+  const route = account?.ownKey ? `own:${account.ownKey.provider}` : account?.modelAccess ?? 'none'
+  const lastRoute = useRef(route)
+  useEffect(() => {
+    if (lastRoute.current === route) return
+    lastRoute.current = route
+    if (session.id && !session.messages.length && !session.busy) session.newThread(true)
+  }, [route, session])
   const lastUser = session.messages.filter(m => m.role === 'user').at(-1)
   const agentTurnKey = lastUser ? `${session.threadId ?? session.id ?? ''}:${lastUser.id}` : null
   // Importing a paper authorizes building its study: start as soon as the agent is ready and idle (issue #15).

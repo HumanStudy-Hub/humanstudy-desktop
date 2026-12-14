@@ -380,6 +380,7 @@ function DevModel({ settings, onChange }: { settings: Settings; onChange(p: Part
 
 function accessLine(a: AccountStatus): string {
   if (a.modelAccess === 'own-key') return t('settings.access_own')
+  if (a.ownKey && a.modelAccess !== 'hosted') return t('settings.access_own_assistant', { provider: PROVIDER_LABELS[a.ownKey.provider] })
   if (a.modelAccess === 'hosted') {
     const ms = a.keyExpiresAt ? Date.parse(a.keyExpiresAt) : NaN
     const until = Number.isNaN(ms)

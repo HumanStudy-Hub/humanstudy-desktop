@@ -185,12 +185,28 @@ const shutdown = createShutdown({
 /** Which account pays for a kernel's model calls: the hosted allowance or the researcher's own key for one
  *  provider. A conversation never continues on a different route than the one it started on. */
 const kernelRoute = new WeakMap<Kernel, string>()
+/** The route each conversation started on, kept across restarts so a resumed conversation never moves. */
+const routesFile = (): string => join(app.getPath('userData'), 'conversation-routes.json')
+let sessionRoutes: Record<string, string> | null = null
+function routes(): Record<string, string> {
+  if (sessionRoutes) return sessionRoutes
+  try { sessionRoutes = JSON.parse(readFileSync(routesFile(), 'utf8')) as Record<string, string> } catch { sessionRoutes = {} }
+  return sessionRoutes
+}
+function rememberRoute(id: string, route: string): void {
+  const all = routes()
+  if (all[id] === route) return
+  all[id] = route
+  const ids = Object.keys(all)
+  for (const old of ids.slice(0, Math.max(0, ids.length - 5000))) delete all[old] // bounded
+  try { writeFileSync(routesFile(), JSON.stringify(all), { mode: 0o600 }) } catch { /* in memory still guards this run */ }
+}
 const currentRoute = (): string => process.env.HUMANSTUDY_OWN_PROVIDER ? `own:${process.env.HUMANSTUDY_OWN_PROVIDER}` : process.env.HUMANSTUDY_PROVIDER || 'none'
+const ROUTE_CHANGED = "The assistant's model source changed in Settings (your own API key or the hosted model). Start a new conversation to use it; this one stays as it is."
 function assertSameRoute(id: string): void {
   syncAccess()
-  const route = kernelRoute.get(kernelFor(id))
-  if (route !== undefined && route !== currentRoute())
-    throw new Error("The assistant's model source changed in Settings (your own API key or the hosted model). Start a new conversation to use it; this one stays as it is.")
+  const route = routes()[id] ?? kernelRoute.get(kernelFor(id))
+  if (route !== undefined && route !== currentRoute()) throw new Error(ROUTE_CHANGED)
 }
 function currentKernel(): Kernel {
   if (!kernel) {
@@ -1073,6 +1089,7 @@ app.whenReady().then(() => {
     const next = setSettings(patch)
     if (next.model !== before.model) markKernelStale()
     syncAccess()
+    if (next.ownProvider !== before.ownProvider || next.ownModel !== before.ownModel) broadcast('account:changed', getAccount().status())
     return next
   })
   ipcMain.handle('settings:pickProjectsRoot', async () => {
@@ -1094,6 +1111,7 @@ app.whenReady().then(() => {
     const r = setKey(id, key)
     markKernelStale()
     syncAccess()
+    broadcast('account:changed', getAccount().status())
     return r
   })
 
@@ -1154,6 +1172,7 @@ app.whenReady().then(() => {
       throw err
     }
     sessionKernel.set(id, k)
+    rememberRoute(id, kernelRoute.get(k) ?? currentRoute())
     sessionProject.set(id, dir)
     paperBuilds.bind(id, dir)
     notify.noteSession(id, dir)
@@ -1166,10 +1185,13 @@ app.whenReady().then(() => {
       restore: async (sid,selection) => {const k=kernelFor(sid);if(k.native)await k.native(sid,{operation:'select',input:selection as Record<string,unknown>})},
       start: startKernelSession,
       resume: async (dir, sid) => {
+        // A conversation resumes only on the route it started on (an unknown older one takes the current route).
+        if (!sessionKernel.has(sid)) { syncAccess(); const was = routes()[sid]; if (was !== undefined && was !== currentRoute()) throw new Error(ROUTE_CHANGED) }
         const k = sessionKernel.get(sid) ?? currentKernel()
         const alive = await k.resumeSession(dir, sid)
         if (alive) {
           sessionKernel.set(alive, k)
+          rememberRoute(alive, routes()[sid] ?? kernelRoute.get(k) ?? currentRoute())
           sessionProject.set(alive, dir)
           paperBuilds.bind(alive, dir)
           telemetry.bindSession(alive, dir)
@@ -1277,6 +1299,10 @@ app.whenReady().then(() => {
     let startedRelay = false
     let protocolBinding: ProtocolBinding | undefined
     let initiatingAction = actionRef(action)
+    // Simulations run on hosted access (or the developer key), never on the researcher's own assistant key;
+    // checked before anything claims the project.
+    if (text.startsWith('[Simulation scope approved]') && !(process.env.HUMANSTUDY_DESKTOP_KEY || (process.env.HUMANSTUDY_DEV_KEYS === '1' && process.env.OPENROUTER_API_KEY)))
+      throw Error('Sign in to HumanStudy Hub before running a simulation. Simulations use your HumanStudy allowance, not your own API key.')
     if (RELAY && text.startsWith('[Simulation scope approved]')) {
       const owner = projectDir ? runs.claim(projectDir) : null
       if (!projectDir || !owner) throw Error('A simulation is already active in this project.')

@@ -22,11 +22,15 @@ const file = (): string => join(app.getPath('userData'), 'credentials.json')
 const inherited: Partial<Record<string, string>> = {}
 for (const p of PROVIDERS) if (process.env[p.env]) inherited[p.env] = process.env[p.env]
 
-function readStore(): Partial<Record<ProviderId, string>> {
+/** The stored ciphertexts; null when the file exists but cannot be read (then every key fails closed). */
+function readStore(): Partial<Record<ProviderId, string>> | null {
+  let text: string
+  try { text = readFileSync(file(), 'utf8') } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null }
   try {
-    return JSON.parse(readFileSync(file(), 'utf8')) as Partial<Record<ProviderId, string>>
+    const v = JSON.parse(text) as unknown
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Partial<Record<ProviderId, string>> : null
   } catch {
-    return {}
+    return null
   }
 }
 
@@ -42,7 +46,9 @@ function decrypt(b64: string): string | null {
 export function storedKey(id: ProviderId): string | undefined {
   const p = PROVIDERS.find((x) => x.id === id)
   if (!p) return undefined
-  const enc = readStore()[id]
+  const store = readStore()
+  if (!store) return undefined
+  const enc = store[id]
   // A saved key that cannot be read fails closed (the proxy asks to replace it); never a different credential.
   if (enc) return (safeStorage.isEncryptionAvailable() ? decrypt(enc) : null) || undefined
   return inherited[p.env] || undefined
@@ -65,13 +71,14 @@ export function providers(): ProviderStatus[] {
   return PROVIDERS.map((p) => ({
     id: p.id,
     label: p.label,
-    configured: Boolean(store[p.id]) || Boolean(inherited[p.env]),
+    configured: store ? Boolean(store[p.id]) || Boolean(inherited[p.env]) : false,
   }))
 }
 
 export function setKey(id: ProviderId, key: string): ProviderStatus[] {
   if (!PROVIDERS.some((p) => p.id === id)) throw new Error(`unknown provider ${String(id)}`)
-  const store = readStore()
+  // An unreadable file is replaced only by a new key (its other keys are lost; they could not be read anyway).
+  const store = readStore() ?? {}
   const trimmed = (key ?? '').trim()
   if (trimmed) {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is not available')
