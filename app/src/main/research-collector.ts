@@ -44,11 +44,14 @@ export function createResearchCollector(options: Options) {
   const fetcher = options.fetch ?? fetch
   let chain: Promise<unknown> = Promise.resolve(), flushing: Promise<void> | null = null
   let lastError: string | undefined
+  /** The account an error happened for: another account signed in later never sees it (nor the paths it names). */
+  let errorOwner: string | null = null
+  const setError = (message: string | undefined): void => { lastError = message; errorOwner = options.ownerId ? options.ownerId() : null }
   const sessions = new Map<string, { id: string; seq: number; install: string; owner: string; visit?: string }>()
   const sessionKey = (owner: string, visit = options.visitId?.()) => `${owner}:${visit ?? ''}`
   const checkpoints = new Map<string, { id: string; seq: number }>()
   const run = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn); chain = next.catch(e => { lastError = e instanceof Error ? e.message : 'Research capture needs retry.' }); return next
+    const next = chain.then(fn); chain = next.catch(e => { setError(e instanceof Error ? e.message : 'Research capture needs retry.') }); return next
   }
   async function identity(requireAgreement = true): Promise<ResearchAuth | null> {
     if (requireAgreement && !options.allowed()) return null
@@ -387,17 +390,17 @@ export function createResearchCollector(options: Options) {
             await unlink(join(root, 'content', f))
           }
       })
-      lastError = rejection
-    })().catch(e => { lastError = e instanceof Error ? e.message : 'Research upload failed.' }).finally(() => { flushing = null })
+      setError(rejection)
+    })().catch(e => { setError(e instanceof Error ? e.message : 'Research upload failed.') }).finally(() => { flushing = null })
     return flushing
   }
   async function pending(): Promise<number> {
     const owner = await localOwner(); if (!owner) return 0
     const root = await ownerDir(owner)
     const rejected = (await readdir(join(root, 'rejected'))).filter(f => f.endsWith('.json')).length
-    if (rejected) lastError = 'A rejected research record is retained locally for review.'
+    if (rejected) setError('A rejected research record is retained locally for review.')
     const previous = options.previousRoot ? await localEvents(join(options.previousRoot, owner)) : 0
-    if (previous && !lastError) lastError = 'Earlier research records are retained locally for review and export.'
+    if (previous && !lastError) setError('Earlier research records are retained locally for review and export.')
     return (await readdir(join(root, 'events'))).filter(f => f.endsWith('.json')).length + rejected + previous
   }
   async function localEvents(root: string): Promise<number> {
@@ -445,5 +448,5 @@ export function createResearchCollector(options: Options) {
     files['research-v1/README.txt'] = Buffer.from('Object metadata is in research_content.json. Decompress gzip objects before reading. For a manifest, decompress each part and concatenate in the declared order; then verify the original SHA-256. Original source bytes are preserved. verified_at distinguishes server-checked content from uploaded content.')
     return files
   }
-  return { capture, end, queueSource, queueArtifact, flush, pending, exportFiles, error: () => lastError }
+  return { capture, end, queueSource, queueArtifact, flush, pending, exportFiles, error: () => (!options.ownerId || errorOwner === options.ownerId() ? lastError : undefined) }
 }

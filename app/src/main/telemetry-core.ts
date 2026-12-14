@@ -597,6 +597,8 @@ export function createTelemetry(deps: TelemetryDeps) {
   let failures = 0
   let nextAttemptAt = 0
   let lastError: string | undefined
+  /** The account the last upload error happened for: another account signed in later never sees it. */
+  let lastErrorAcct: string | null = null
   let inflight: Promise<void> | null = null
   /** Set while consent is being withdrawn, so a running flush stops before its next request. */
   let stopRequested = false
@@ -653,7 +655,7 @@ export function createTelemetry(deps: TelemetryDeps) {
       sent: acct ? state.sentBy?.[acct]?.sent ?? 0 : 0,
       pending: acct ? queue.filter((e) => e.acct === acct && !e.refused).length : 0,
       lastSentAt: acct ? state.sentBy?.[acct]?.lastSentAt : undefined,
-      lastError: lastError ?? (refusedCount(acct) ? `${refusedCount(acct)} event(s) the server refused are kept on this computer` : undefined),
+      lastError: (acct && lastErrorAcct === acct ? lastError : undefined) ?? (refusedCount(acct) ? `${refusedCount(acct)} event(s) the server refused are kept on this computer` : undefined),
     }
   }
 
@@ -695,6 +697,7 @@ export function createTelemetry(deps: TelemetryDeps) {
   function fail(message: string): void {
     failures++
     lastError = message
+    lastErrorAcct = currentAcct()
     nextAttemptAt = now() + Math.min(FLUSH_INTERVAL_MS * 2 ** (failures - 1), MAX_BACKOFF_MS)
   }
 
@@ -861,8 +864,13 @@ export function createTelemetry(deps: TelemetryDeps) {
   async function deleteMyData(): Promise<TelemetryStatus> {
     const acct = currentAcct()
     if (!acct) throw new Error('Sign in to your HumanStudy Hub account first.')
+    // The account must still be the one that asked after every wait: deleting with another account's credentials
+    // would remove that account's data and clear this one's local history.
+    const same = (): void => { if (currentAcct() !== acct) throw new Error('The signed-in account changed. Nothing was deleted; try again.') }
     if (inflight) await inflight.catch(() => undefined)
+    same()
     const auth = await deps.auth()
+    same()
     if (!auth) throw new Error('Your session has ended. Sign in again.')
     if (!auth.userId) throw new Error('Could not identify your account. Sign in again.')
     const res = await deps.fetch(`${auth.supabaseUrl}/rest/v1/desktop_events?owner_id=eq.${encodeURIComponent(auth.userId)}`, {

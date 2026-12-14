@@ -175,9 +175,21 @@ export function createReplay(deps: ReplayDeps) {
     nextAttemptAt = now() + Math.min(REPLAY_FLUSH_MS * 2 ** (failures - 1), MAX_BACKOFF_MS)
   }
 
+  /** Removes one account's unsent files (data + sidecar); other accounts' stay. */
+  function clearAccount(acct: string): void {
+    for (const f of dataFiles()) {
+      if (readMeta(f.rel)?.acct !== acct) continue
+      fs.remove(f.rel)
+      fs.remove(metaOf(f.rel))
+    }
+  }
+
   async function doFlush(force: boolean): Promise<void> {
     if (!deps.allowed()) {
-      if (fs.list().length) fs.clear()
+      // Declined or withdrawn: only the signed-in account's recordings go. Signed out: nothing is removed (another
+      // account's unsent recordings on this computer are not this session's to erase).
+      const who = deps.acct()
+      if (who && fs.list().length) clearAccount(who)
       return
     }
     const acct = deps.acct()
@@ -297,8 +309,14 @@ export function createReplay(deps: ReplayDeps) {
 
   /** Deletes the user's chunk rows and storage objects, then every local replay file. */
   async function deleteAll(): Promise<void> {
+    const acct = deps.acct()
+    if (!acct) throw new Error('Sign in to your HumanStudy Hub account first.')
+    // Same account after every wait, or nothing is deleted (another account's credentials would delete its data).
+    const same = (): void => { if (deps.acct() !== acct) throw new Error('The signed-in account changed. Nothing was deleted; try again.') }
     if (inflight) await inflight.catch(() => undefined)
+    same()
     const auth = await deps.auth()
+    same()
     if (!auth || !auth.userId) throw new Error('Your session has ended. Sign in again.')
     const res = await deps.fetch(`${auth.supabaseUrl}/rest/v1/desktop_replay_chunks?owner_id=eq.${encodeURIComponent(auth.userId)}`, {
       method: 'DELETE',
@@ -316,7 +334,7 @@ export function createReplay(deps: ReplayDeps) {
       })
       if (!r.ok) throw new Error(`HumanStudy Hub could not delete your stored replays (${r.status}). Try again later.`)
     }
-    fs.clear()
+    clearAccount(acct)
     nextSeq.clear()
   }
 
@@ -354,8 +372,9 @@ export function createReplay(deps: ReplayDeps) {
     /** Bytes of replay data waiting on disk. */
     pendingBytes: (): number => dataFiles().reduce((n, f) => n + f.size, 0),
     pendingFiles: (): number => dataFiles().length,
-    clearLocal: (): void => {
-      fs.clear()
+    /** Withdrawal: removes the given account's unsent recordings only. */
+    clearLocal: (acct: string): void => {
+      clearAccount(acct)
       nextSeq.clear()
     },
     lastError: (): string | undefined => lastError,

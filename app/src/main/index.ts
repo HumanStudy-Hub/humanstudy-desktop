@@ -1,4 +1,5 @@
 import { NATIVE_TURNS, NATIVE_MUTATIONS, type NativeRequest, type NativeSelection } from '../shared/native'
+import { insidePrivateStore } from './import-guard'
 import { nativeMessages } from './native-history'
 import { createHash, randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
@@ -743,6 +744,10 @@ app.whenReady().then(() => {
     const out: ProjectFile[] = []
     for (const src of paths) {
       if (typeof src !== 'string' || !(await stat(src)).isFile()) continue
+      // Never from the app's private stores (another account's research data, keys, settings): see import-guard.ts.
+      if (insidePrivateStore(src, [app.getPath('userData'), process.env.HUMANSTUDY_KERNEL_HOME ?? '', join(tmpdir(), 'humanstudy-kernel')])) {
+        throw new Error('This file belongs to HumanStudy Hub\'s own app data and cannot be imported into a project.')
+      }
       let name = basename(src)
       let target: string
       if (!paperTaken && extname(name).toLowerCase() === '.pdf') {

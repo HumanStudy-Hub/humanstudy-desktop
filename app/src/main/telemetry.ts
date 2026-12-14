@@ -203,6 +203,17 @@ async function queueProjectSources(projectDir: string): Promise<void> {
 
 // ---- project ids ----------------------------------------------------------------------
 const projectIds = new Map<string, string>() // id -> absolute dir
+/** id -> the accounts (hashes) signed in when this run noted the project: "Download my data" exports a project's
+ *  conversations only to an account that had it open, never another account's from the same computer. */
+const projectAccounts = new Map<string, Set<string>>()
+const signedInHash = (): string | null => {
+  try {
+    const email = getAccount().status().email
+    return email ? accountHash(email) : null
+  } catch {
+    return null
+  }
+}
 /**
  * The random research id stored in <project>/.humanstudy/project.json; added when missing. Only
  * HumanStudy projects (folders that already carry the marker file) get one, so tracking never
@@ -221,6 +232,12 @@ export function projectIdFor(projectDir: string): string | null {
       writeFileSync(p, JSON.stringify({ ...meta, id }, null, 2) + '\n')
     }
     projectIds.set(id, root)
+    const who = signedInHash()
+    if (who) {
+      const set = projectAccounts.get(id) ?? new Set<string>()
+      set.add(who)
+      projectAccounts.set(id, set)
+    }
     return id
   } catch {
     return null
@@ -779,6 +796,8 @@ export async function exportMyData(parent?: BrowserWindow | null): Promise<strin
   files['events-unsent.json'] = strToU8(JSON.stringify(pending, null, 1))
   // Threads of the projects opened in this app run (conversation events carry the rest).
   for (const [id, root] of projectIds) {
+    // Only projects this account had open; unknown ownership is excluded.
+    if (!projectAccounts.get(id)?.has(currentAcct)) continue
     const tdir = join(root, '.humanstudy', 'threads')
     let names: string[] = []
     try {
@@ -846,7 +865,8 @@ export function registerTelemetry(): void {
       noteFsChange(rendererProjectDir, 'program.json')
       void queueProjectSources(rendererProjectDir).then(() => sourceCollector().flush()).catch(() => undefined)
     }
-    if (!st.content) getReplay().clearLocal() // withdrawn: nothing recorded stays on disk
+    // Withdrawn: nothing this account recorded stays on disk (other accounts' unsent recordings are not touched).
+    if (!st.content) { const who = signedInHash(); if (who) getReplay().clearLocal(who) }
     return st
   })
   ipcMain.handle('telemetry:sessionId', () => t.sessionId)

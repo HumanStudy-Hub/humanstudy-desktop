@@ -221,7 +221,7 @@ test('the browser commits before POST, reuses the ID after a lost response and w
   await until(() => stored.size === 0)
 })
 
-test('withdrawal, sign-out or a changed scope also clears rows other workspaces left in this origin', async () => {
+test('an ended scope is cleared across the origin; other accounts\' rows in other workspaces stay', async () => {
   const { runInNewContext } = await import('node:vm')
   const { randomUUID } = await import('node:crypto')
   const { setImmediate: turn } = await import('node:timers/promises')
@@ -273,21 +273,33 @@ test('withdrawal, sign-out or a changed scope also clears rows other workspaces 
   await until(() => stored.size === 2)
   assert.deepEqual(left(), ['other:other-scope', 'workspace:first'])
 
-  // The account or agreement changes: earlier rows here and in every other workspace go.
+  // The account or agreement changes: the ended scope's rows go here and in every other workspace; another
+  // account's rows in another workspace stay (they are not this page's to remove).
+  row('other', 'first')
   scope = 'second'
   await granting.refresh()
-  await until(() => stored.size === 0)
+  await until(() => !left().some(x => x.endsWith(':first')))
+  assert.deepEqual(left(), ['other:other-scope'])
 
-  // Sign-out or withdrawal on a fresh page clears the whole origin, too.
-  row('other', 'other-scope'); row('workspace', 'second')
+  // Sign-out on a page whose scope ends: that scope's rows go everywhere; other scopes elsewhere stay.
+  row('workspace', 'second'); row('elsewhere', 'second')
+  const signingOut = load()
   scope = null
-  await load().refresh()
-  await until(() => stored.size === 0)
+  await signingOut.refresh()
+  await until(() => !left().some(x => x.endsWith(':second')))
+  assert.deepEqual(left(), ['other:other-scope'])
 
-  // Suspending (consent switched off in this tab) does the same.
+  // A fresh page that only learns the scope is gone clears its own workspace's rows, not other accounts'.
+  row('workspace', 'stale')
+  await load().refresh()
+  await until(() => !left().includes('workspace:stale'))
+  assert.deepEqual(left(), ['other:other-scope'])
+
+  // Suspending (consent switched off in this tab) ends this page's scope the same way.
   scope = 'third'
   const suspended = load()
-  row('other', 'other-scope')
+  row('workspace', 'third'); row('elsewhere', 'third')
   suspended.suspend()
-  await until(() => stored.size === 0)
+  await until(() => !left().some(x => x.endsWith(':third')))
+  assert.deepEqual(left(), ['other:other-scope'])
 })

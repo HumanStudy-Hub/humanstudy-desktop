@@ -70,8 +70,11 @@ function make({ storage = memoryStorage(), server = stubServer(), email = EMAIL 
     fetch: (...a) => server.fetch(...a),
     storage,
     accountEmail: () => ctx.email,
-    auth: async () =>
-      ctx.email ? { supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID } : null,
+    auth: async () => {
+      // Test hook: another account signs in while credentials are being fetched.
+      if (ctx.switchDuringAuth) ctx.email = ctx.switchDuringAuth
+      return ctx.email ? { supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID } : null
+    },
     appVersion: '0.1.0',
     platform: 'darwin',
     now: () => clock,
@@ -431,7 +434,7 @@ function makeReplay({ allowed = true, capBytes, email = EMAIL, interactionOnly =
     fetch: (...a) => server.fetch(...a),
     auth: async () => ({ supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID }),
     allowed: () => ctx.allowed,
-    acct: () => (email ? 'acct1' : null),
+    acct: () => (ctx.acct !== undefined ? ctx.acct : email ? 'acct1' : null),
     appVersion: '0.2.0',
     interactionOnly,
     now: () => clock,
@@ -472,6 +475,43 @@ await test('replay gating: nothing is stored or queued without usage + content c
   await on.r.flush({ force: true })
   assert.equal(on.disk.files.size, 0)
   assert.equal(on.server.calls.length, 0)
+})
+
+await test('replay: declining, withdrawing or signing out never erases another account\'s unsent recordings', async () => {
+  const { r, disk, ctx } = makeReplay()
+  r.addChunk({ sessionId: SID, startedAt: 1, endedAt: 2, bytes: bytes(10) })
+  const mine = disk.files.size
+  assert.ok(mine > 0)
+  ctx.acct = 'acct2'; ctx.allowed = false   // another account signed in, without consent
+  await r.flush({ force: true })
+  assert.equal(disk.files.size, mine, 'acct1 recordings stay')
+  ctx.acct = null                          // signed out: nothing removed
+  await r.flush({ force: true })
+  assert.equal(disk.files.size, mine)
+  r.clearLocal('acct2')
+  assert.equal(disk.files.size, mine)
+  r.clearLocal('acct1')                    // acct1 withdraws: its recordings go
+  assert.equal(disk.files.size, 0)
+})
+
+await test('deleteMyData refuses when the account changes while it waits; upload errors are per account', async () => {
+  const { t, server, ctx } = make()
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  // Another account signs in while credentials are fetched: nothing is deleted, no DELETE is sent.
+  const before = server.calls.length
+  ctx.switchDuringAuth = 'other@example.org'
+  await assert.rejects(() => t.deleteMyData(), /account changed/)
+  assert.ok(!server.calls.slice(before).some((c) => c.method === 'DELETE'), 'no DELETE was sent')
+  // An upload error recorded for one account is not shown to another.
+  ctx.email = EMAIL
+  ctx.switchDuringAuth = undefined
+  server.status = 500
+  t.track('project.opened')
+  await t.flush({ force: true })
+  assert.ok(t.status().lastError, 'the account that failed sees its error')
+  ctx.email = 'other@example.org'
+  assert.equal(t.status().lastError, undefined, 'another account does not')
 })
 
 await test('replay upload: storage object then row, local file deleted only after both succeed', async () => {

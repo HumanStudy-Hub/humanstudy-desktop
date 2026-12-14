@@ -53,11 +53,13 @@ export function createResearchOutbox(workspace: string, visit: string, initialSc
     const previous = scope
     scopeRevision++
     scope = next
-    // Withdrawal, sign-out or a different account/agreement ends every earlier scope in this browser
-    // origin, including rows other workspaces left behind. A first grant keeps other workspaces' rows.
-    const ended = next === null || (previous !== null && previous !== next)
-    void (ended ? everything() : entries()).then(async rows => {
-      if (scope === next) await Promise.all(rows.filter(row => row.scope !== next || (ended && row.workspace !== workspace)).map(remove))
+    // This workspace keeps only rows of the current scope. When a scope ends (withdrawal, sign-out, another
+    // account/agreement), its rows go everywhere in this browser origin, including other workspaces of that same
+    // scope. Rows of other scopes in other workspaces (other accounts) are not this page's to remove.
+    const endedScope = previous !== null && previous !== next ? previous : null
+    void (endedScope ? everything() : entries()).then(async rows => {
+      if (scope === next) await Promise.all(rows.filter(row => (row.workspace === workspace && row.scope !== next)
+        || (endedScope !== null && row.scope === endedScope)).map(remove))
     }).catch(() => undefined)
   }
 
