@@ -268,6 +268,18 @@ class Archive(unittest.TestCase):
         index = json.loads((self.folder / "index.json").read_text("utf-8"))
         self.assertNotIn("confirmed", json.dumps(index.get("pages", index)).replace("unconfirmed", ""))
 
+    # Codex round 6: an unreadable page file is an error that clears confirmation, never a crash.
+    def test_invalid_utf8_reading(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND)
+        code, _, _ = self.run_check(strict=True)
+        (self.folder / "page-002.second.md").write_bytes(b"# Page 2\xff\xfe broken")
+        code, out, _ = self.run_check(strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("could not be read as UTF-8", out)
+        index = json.loads((self.folder / "index.json").read_text("utf-8"))
+        self.assertNotIn("confirmed", json.dumps(index.get("pages", index)).replace("unconfirmed", ""))
+
     # Codex round 3: a plan.json that is not a plan never crashes.
     def test_plan_that_is_not_a_plan(self):
         (self.folder / "plan.json").write_text("[]", "utf-8")

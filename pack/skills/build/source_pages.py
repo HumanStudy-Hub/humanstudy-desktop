@@ -441,6 +441,16 @@ def _independent(first, second):
         return False
 
 
+def _parse_file(path):
+    """parse_page on a file; an unreadable file (not UTF-8, an I/O error) is a validation error, never a crash that
+    would leave the previous index in place."""
+    try:
+        text = path.read_text("utf-8")
+    except (UnicodeDecodeError, OSError) as e:
+        return {}, [], ["could not be read as UTF-8 text (%s): write it again" % type(e).__name__]
+    return parse_page(text)
+
+
 PAGE_NAME_RE = re.compile(r"page-(\d{3,})(\.second)?\.md")
 
 
@@ -493,7 +503,7 @@ def check(source, strict=False):
         if path.is_symlink():
             problems.append("%s: is a link; page files are regular files" % rel)
             continue
-        fields, sections, errors = parse_page(path.read_text("utf-8"))
+        fields, sections, errors = _parse_file(path)
         # The page and the source come from the file's place; what the file says must agree.
         if fields.get("page") != page:
             errors.append("says page %s, but it is the file of page %d" % (fields.get("page"), page))
@@ -515,7 +525,7 @@ def check(source, strict=False):
             elif not spath.is_file():
                 problems.append("%s: not a regular file" % srel)
             else:
-                sfields, ssections, serrors = parse_page(spath.read_text("utf-8"))
+                sfields, ssections, serrors = _parse_file(spath)
                 if sfields.get("page") != page:
                     serrors.append("says page %s, but it is the second reading of page %d" % (sfields.get("page"), page))
                 if sfields.get("source") != source:
