@@ -2,7 +2,7 @@ import { NATIVE_TURNS, NATIVE_MUTATIONS, type NativeRequest, type NativeSelectio
 import { nativeMessages } from './native-history'
 import { createHash, randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
-import { applyCredentials, providers, setKey } from './credentials'
+import { applyCredentials, ownKeysPlatform, providers, setKey } from './credentials'
 import { applyAccount, getAccount, hubFetch, hubServer } from './account'
 import { cleanupPublishRoot, publishProfile, publishSessions } from './community-publish'
 import * as telemetry from './telemetry'
@@ -1109,6 +1109,7 @@ app.whenReady().then(() => {
   ipcMain.handle('settings:providers', () => providers())
   ipcMain.handle('settings:setKey', (_e, id: 'openai' | 'anthropic' | 'google' | 'openrouter', key: string) => {
     if (webRuntime && process.env.HUMANSTUDY_DEV_KEYS !== '1' && key) throw new Error('Own API keys are available in the desktop app only.')
+    if (!ownKeysPlatform() && key) throw new Error('Own API keys are available in the macOS desktop app for now: on this system the assistant could read a stored key.')
     const r = setKey(id, key)
     markKernelStale()
     syncAccess()
@@ -1519,7 +1520,7 @@ app.whenReady().then(() => {
     devKeys: process.env.HUMANSTUDY_DEV_KEYS === '1',
     // Own API keys are desktop-only: in the cloud workspace the assistant runs as the same user that holds the
     // key's encryption key, so the loopback proxy would not keep the key from it.
-    ownKeys: !webRuntime,
+    ownKeys: !webRuntime && ownKeysPlatform(),
   }))
 
   ipcMain.handle('updates:status', () => updateStatus())

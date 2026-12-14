@@ -777,7 +777,7 @@ const ROWS: Row[] = [
   ['chat.model_fixed', 'The assistant uses this model. It can read the paper and its page images.', '助手使用这个模型，可以读取论文和页面图像。'],
   ['settings.model_fixed', 'The assistant uses {model}. It reads the paper, including rendered page images of its tables and materials.', '助手使用 {model}，会读取论文，包括表格和材料页面的渲染图像。'],
   ['settings.own_active', 'The assistant uses your own {provider} key with {model}. Simulations still use your HumanStudy allowance.', '助手正在使用你自己的 {provider} key（模型：{model}）。模拟仍使用你的 HumanStudy 额度。'],
-  ['settings.own_desktop_only', 'Your own API keys can be used in the desktop app.', '自己的 API key 只能在桌面版中使用。'],
+  ['settings.own_desktop_only', 'Your own API keys can be used in the macOS desktop app for now.', '自己的 API key 目前只能在 macOS 桌面版中使用。'],
   ['settings.access_own_assistant', 'The assistant uses your own {provider} key. Simulations need HumanStudy access (an invitation code).', '助手使用你自己的 {provider} key。运行模拟需要 HumanStudy 访问权限（邀请码）。'],
   ['settings.own_title', 'Use your own API key', '使用自己的 API key'],
   ['settings.own_lead', 'Add a key from OpenAI, Anthropic, Google Gemini or OpenRouter and the assistant uses your account, with the model you choose; that provider bills you directly. The key is encrypted on this computer and never shown to the assistant. Participant simulations still use your HumanStudy allowance.', '添加 OpenAI、Anthropic、Google Gemini 或 OpenRouter 的 key 后，助手会用你自己的账户和你选的模型，费用由该服务商直接向你收取。key 在本机加密保存，助手看不到它。参与者模拟仍使用你的 HumanStudy 额度。'],

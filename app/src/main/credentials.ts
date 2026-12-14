@@ -91,3 +91,10 @@ export function setKey(id: ProviderId, key: string): ProviderStatus[] {
   applyCredentials()
   return providers()
 }
+
+/** Own API keys stay out of the assistant's reach only where safeStorage binds its key to this app: macOS (Keychain,
+ *  access-controlled per app). Windows DPAPI and Linux's basic_text let any same-user process, including the
+ *  assistant's shell, decrypt them, so own keys are offered on macOS only (the developer path excepted). */
+export function ownKeysPlatform(): boolean {
+  return process.platform === 'darwin' || process.env.HUMANSTUDY_DEV_KEYS === '1'
+}
