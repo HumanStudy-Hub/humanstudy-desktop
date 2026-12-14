@@ -31,6 +31,7 @@ import json
 import posixpath
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 NAME = "sources/SOURCE.json"
@@ -153,7 +154,17 @@ def source_files(root, program):
         rel = e.get("path") if isinstance(e, dict) else None
         if rel and inside(root, rel) and (root / rel).is_file():
             out.append(Path(rel).as_posix())
-    return list(dict.fromkeys(out))
+    # One record per file: './sources//a.pdf' from the program and 'sources/a.pdf' from the folder (or an NFC and an
+    # NFD spelling) are one file, recorded under its first normalised spelling as found (so it can still be opened).
+    seen = {}
+    for rel in out:
+        # an absolute evidence path (inside the project, checked by inside()) is kept as given: stripping its leading
+        # '/' would make it a different, relative path
+        key, keep = (("abs:" + Path(rel).as_posix(), Path(rel).as_posix()) if Path(rel).is_absolute()
+                     else (nkey(rel), norm_rel(rel)))
+        if keep and key not in seen:
+            seen[key] = keep
+    return list(seen.values())
 
 
 RESEARCHER_DIR = "sources/researcher/"
@@ -172,6 +183,20 @@ def norm_rel(rel):
         return ""
     rel = posixpath.normpath(rel)
     return "" if rel == "." else rel.lstrip("/")
+
+
+def nkey(rel):
+    """A record's path as stored: norm_rel, then Unicode NFC (one spelling of 'café.pdf')."""
+    return unicodedata.normalize("NFC", norm_rel(rel))
+
+
+def pkey(rel):
+    """The key privacy designations match on: nkey, case-folded (a case-insensitive disk opens either spelling)."""
+    return nkey(rel).casefold()
+
+
+def _sha_key(value):
+    return value.lower() if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value) else None
 
 
 def record(root, rel, old):
@@ -206,24 +231,30 @@ def build(root, licenses=None, evidence=None, extra=None):
     program = load(root / "program.json") or {}
     old = load(root / NAME) or {}
     records = [f for f in old.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)]
-    # One canonical record per file: the last record whose normalised path (check_materials norm_rel) is the file's.
-    known = {norm_rel(f["path"]): f for f in records}
-    # Privacy designations from EVERY record of the file (any spelling of its path, any case, earlier duplicates
-    # too) are carried into the refreshed record: a refresh never makes a private file look public.
-    privacy = {}
+    # One canonical record per file: the last record whose normalised path (norm_rel + NFC) is the file's.
+    known = {nkey(f["path"]): f for f in records}
+    # Privacy designations from EVERY record of the file are carried into the refreshed record: any spelling of its
+    # path (NFC, any case), earlier duplicates, and any record (even of a path that no longer exists) of the same
+    # content (sha256). A refresh never makes a private file look public.
+    privacy, by_hash = {}, {}
     for f in records:
-        mark = privacy.setdefault(norm_rel(f["path"]).lower(), {})
-        if f.get("private") is True:
-            mark["private"] = True
-        if str(f.get("license") or "").strip().lower() == RESEARCHER_LICENSE:
-            mark["researcher"] = f.get("licenseEvidence") or mark.get("researcher") or ""
-    paper = paper_name(root, program)
+        marks = [privacy.setdefault(pkey(f["path"]), {})]
+        if _sha_key(f.get("sha256")):
+            marks.append(by_hash.setdefault(_sha_key(f.get("sha256")), {}))
+        for mark in marks:
+            if f.get("private") is True:
+                mark["private"] = True
+            if str(f.get("license") or "").strip().lower() == RESEARCHER_LICENSE:
+                mark["researcher"] = f.get("licenseEvidence") or mark.get("researcher") or ""
+    paper = norm_rel(paper_name(root, program) or "")
     if isinstance(old.get("pdf"), dict) and old["pdf"].get("filename"):
-        known.setdefault(norm_rel(old["pdf"]["filename"]), {k: v for k, v in old["pdf"].items() if k in ("license", "licenseEvidence", "sha256")})
+        known.setdefault(nkey(old["pdf"]["filename"]), {k: v for k, v in old["pdf"].items() if k in ("license", "licenseEvidence", "sha256")})
     files = []
     for rel in source_files(root, program):
-        entry = record(root, rel, known.get(norm_rel(rel)))
-        mark = privacy.get(norm_rel(rel).lower(), {})
+        entry = record(root, rel, known.get(nkey(rel)))
+        mark = dict(privacy.get(pkey(rel), {}))
+        for k, v in by_hash.get(entry["sha256"], {}).items():
+            mark.setdefault(k, v)
         if mark.get("private"):
             entry["private"] = True
         if "researcher" in mark:
@@ -237,15 +268,24 @@ def build(root, licenses=None, evidence=None, extra=None):
             printed = printed_license(root / f["path"])
             if printed:
                 f["license"], f["licenseEvidence"] = printed
-        if f["path"] in (licenses or {}) and not f["path"].lower().startswith(RESEARCHER_DIR):
-            f["license"] = licenses[f["path"]]
-        if f["path"] in (evidence or {}):
-            f["licenseEvidence"] = evidence[f["path"]]
+        given = {nkey(k): v for k, v in (licenses or {}).items()}
+        if nkey(f["path"]) in given:
+            if f["path"].lower().startswith(RESEARCHER_DIR) or str(f.get("license") or "").strip().lower() == RESEARCHER_LICENSE:
+                # A privacy designation wins over an explicit licence: it is kept, the request is recorded beside it.
+                f["licenseRequested"] = given[nkey(f["path"])]
+                print("note: %s is researcher-supplied; the licence %r was recorded as licenseRequested, not applied"
+                      % (f["path"], given[nkey(f["path"])]), file=sys.stderr)
+            else:
+                f["license"] = given[nkey(f["path"])]
+        ev = {nkey(k): v for k, v in (evidence or {}).items()}
+        if nkey(f["path"]) in ev and str(f.get("license") or "").strip().lower() != RESEARCHER_LICENSE:
+            f["licenseEvidence"] = ev[nkey(f["path"])]
         if f.get("licenseNote") == CHANGED_NOTE and f.get("license") not in (None, "", "unknown"):
             f.pop("licenseNote")   # the new file's licence was given or read again
         for key, values in (extra or {}).items():   # url, linkedToPaper, version of a downloaded file
-            if f["path"] in values:
-                f[key] = values[f["path"]]
+            values = {nkey(k): v for k, v in values.items()}
+            if nkey(f["path"]) in values:
+                f[key] = values[nkey(f["path"])]
     note_supplements(files, paper)
     src = program.get("source") or {}
     out = dict(old)
@@ -255,7 +295,7 @@ def build(root, licenses=None, evidence=None, extra=None):
         if src.get(k) and not paper_meta.get(k):
             paper_meta[k] = src[k]
     out["paper"] = paper_meta
-    pdf = next((f for f in files if f["path"] == paper), None)
+    pdf = next((f for f in files if nkey(f["path"]) == nkey(paper)), None)
     if pdf:  # the summary the audit and the app read; same values as its files[] entry
         base = {k: v for k, v in (old.get("pdf") or {}).items() if k not in LICENCE_KEYS + ("licenseNote",)}
         out["pdf"] = dict(base, filename=paper, sha256=pdf["sha256"], bytes=pdf["bytes"], license=pdf["license"],
@@ -273,7 +313,7 @@ def note_supplements(files, paper):
     """A file served beside a CC BY article (its SI or ESM) that states no licence of its own keeps license unknown
     and says so in licenseNote: the article's licence does not cover it by default, so it stays out of
     sources/open/ and out of every export."""
-    pdf = next((f for f in files if f["path"] == paper), None)
+    pdf = next((f for f in files if nkey(f["path"]) == nkey(paper)), None)
     if not pdf or not str(pdf.get("license") or "").upper().startswith("CC-BY"):
         return
     for f in files:

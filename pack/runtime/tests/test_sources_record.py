@@ -97,5 +97,37 @@ class Record(unittest.TestCase):
         self.assertEqual(entry["license"], "MIT", "the last record still gives the licence of this very file")
 
 
+    def test_privacy_matches_any_unicode_spelling(self):
+        nfc = "sources/caf\u00e9.csv"
+        (self.root / nfc).write_text("x\n", "utf-8")
+        sha = sources.sha256(self.root / nfc)
+        (self.root / "sources" / "SOURCE.json").write_text(json.dumps({"files": [
+            {"path": "sources/cafe\u0301.csv", "private": True}, {"path": nfc, "sha256": sha, "license": "MIT"}]}), "utf-8")
+        data = sources.build(self.root)
+        entries = [f for f in data["files"] if sources.nkey(f["path"]) == sources.nkey(nfc)]
+        self.assertEqual(len(entries), 1)
+        self.assertIs(entries[0]["private"], True)
+
+    def test_privacy_follows_the_content_to_a_new_path(self):
+        sha = sources.sha256(self.root / self.rel)
+        entry = self.build_with([{"path": "sources/private/old-name.csv", "sha256": sha.upper(), "license": "researcher-supplied",
+                                  "licenseEvidence": "mine", "private": True}])
+        self.assertIs(entry["private"], True)
+        self.assertEqual(entry["license"], "researcher-supplied")
+
+    def test_an_explicit_licence_never_overrides_researcher_supplied(self):
+        (self.root / "sources" / "SOURCE.json").write_text(json.dumps({"files": [
+            {"path": self.rel, "license": "researcher-supplied", "licenseEvidence": "mine"}]}), "utf-8")
+        data = sources.build(self.root, licenses={"./" + self.rel: "MIT"}, evidence={self.rel: "a LICENSE file"})
+        entry = next(f for f in data["files"] if f["path"] == self.rel)
+        self.assertEqual((entry["license"], entry["licenseEvidence"], entry["licenseRequested"]), ("researcher-supplied", "mine", "MIT"))
+
+    def test_one_record_for_every_spelling_of_a_path(self):
+        (self.root / "program.json").write_text(json.dumps({"evidence": [{"path": "./sources//supplement.csv"}]}), "utf-8")
+        data = sources.build(self.root)
+        self.assertEqual([f["path"] for f in data["files"]].count(self.rel), 1)
+        self.assertEqual(len([f for f in data["files"] if sources.nkey(f["path"]) == self.rel]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
