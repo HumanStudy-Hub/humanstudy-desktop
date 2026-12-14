@@ -297,6 +297,10 @@ class Archive(unittest.TestCase):
         after = json.loads((self.folder / "index.json").read_text("utf-8"))
         self.assertEqual(after["pages"], {})
         self.assertIn("RecursionError", after["check_failed"])
+        # Confirmed again, then a plan that cannot be read: the index must be invalidated by this failure itself.
+        self.run_check(strict=True)
+        again = json.loads((self.folder / "index.json").read_text("utf-8"))
+        self.assertTrue(any(v["state"] == "confirmed" for p in again["pages"].values() for v in p["verbatim"]))
         (self.folder / "plan.json").write_bytes(b"\xff\xfe not json")
         with self.assertRaises(SystemExit):
             self.run_check()

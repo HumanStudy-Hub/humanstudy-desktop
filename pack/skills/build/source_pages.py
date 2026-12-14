@@ -580,7 +580,7 @@ def check(source, strict=False):
     is rewritten as checked-and-failed, so an earlier 'confirmed' never survives a check that could not finish."""
     try:
         return _check(source, strict)
-    except Exception as e:  # noqa: BLE001 - every failure must invalidate the index
+    except (Exception, ArchiveError) as e:  # noqa: BLE001 - every failure must invalidate (ArchiveError is a SystemExit)
         try:
             folder = _page_dir(source)
             if folder.is_dir() and not folder.is_symlink():
