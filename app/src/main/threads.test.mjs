@@ -379,6 +379,16 @@ rmSync(project, { recursive: true, force: true })
   const again = await m.resume(dir, th.id)
   assert.equal(again.route, 'humanstudy')
   await m.flush()
+  // A legacy conversation (no route of its own) whose kernel session is known to another route, or whose host refuses
+  // the resume for that reason, is refused too, never replayed on a new session.
+  const legacyHost = { kernelName: () => 'mock', route: () => 'own:openai', sessionRoute: () => 'humanstudy', start: async () => { starts++; return 'x' }, resume: async () => { throw new Error(T.ROUTE_CHANGED) } }
+  const legacy = new T.ThreadManager(legacyHost, () => undefined, { saveDelayMs: 1 })
+  const n = starts
+  await assert.rejects(legacy.resume(dir, th.id), /model source changed/)
+  const refusing = new T.ThreadManager({ ...legacyHost, sessionRoute: () => undefined }, () => undefined, { saveDelayMs: 1 })
+  route = 'own:openai'
+  await assert.rejects(refusing.resume(dir, th.id), /model source changed/)
+  assert.equal(starts, n)
   rmSync(dir, { recursive: true, force: true })
 }
 console.log('threads ok')
