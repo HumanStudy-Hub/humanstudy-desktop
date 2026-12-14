@@ -46,8 +46,22 @@ function archive(project: string, bytes: Buffer, extension: string): string {
 
 const MEDIA = /^data:(?:image\/(png|jpe?g|webp|gif)|application\/(pdf));base64,([\s\S]+)$/
 function inlineMedia(part: Json): RegExpExecArray | null {
+  // Anthropic Messages (native hosted route): {type: image|document, source: {type: base64, media_type, data}}.
+  if ((part?.type === 'image' || part?.type === 'document') && part.source?.type === 'base64' && typeof part.source.data === 'string')
+    return MEDIA.exec(`data:${part.source.media_type};base64,${part.source.data}`)
   const url = part?.type === 'image_url' ? part.image_url?.url : part?.type === 'file' ? part.file?.file_data : undefined
   return typeof url === 'string' ? MEDIA.exec(url) : null
+}
+/** A message's content parts, including pictures inside Anthropic tool results (where opencode's read tool puts them). */
+function mediaParts(message: Json): Json[] {
+  if (!Array.isArray(message.content)) return []
+  return message.content.flatMap((part: Json) => part?.type === 'tool_result' && Array.isArray(part.content) ? [part, ...part.content] : [part])
+}
+function replaceParts(content: Json[], evicted: Set<Json>, replace: (part: Json) => Json): Json[] {
+  return content.map(part => {
+    if (part?.type === 'tool_result' && Array.isArray(part.content)) return { ...part, content: replaceParts(part.content, evicted, replace) }
+    return evicted.has(part) ? replace(part) : part
+  })
 }
 
 function placeholderText(path: string, pdf: boolean): string {
@@ -83,7 +97,7 @@ export function fitRequest(raw: string, project: string, budget: RequestBudget =
   let kept = size({ ...body, messages: [] })
   for (const message of messages) {
     kept += size(message) + 1
-    if (Array.isArray(message.content)) for (const part of message.content) {
+    for (const part of mediaParts(message)) {
       const match = inlineMedia(part)
       if (!match) continue
       inline.push({ part, saved: size(part) - placeholderBytes(match) })
@@ -102,27 +116,48 @@ export function fitRequest(raw: string, project: string, budget: RequestBudget =
   let archived = 0
   for (const message of messages) {
     if (!Array.isArray(message.content)) continue
-    message.content = message.content.map((part: Json) => {
-      if (!evicted.has(part)) return part
-      archived++
-      return placeholder(project, inlineMedia(part)!)
-    })
+    message.content = replaceParts(message.content, evicted, part => { archived++; return placeholder(project, inlineMedia(part)!) })
   }
   let bytes = size(body)
   if (bytes <= trigger) return { body: JSON.stringify(body), archived }
   // Large historical tool results can also exceed a byte budget. Preserve the complete text,
   // including its last character, and leave explicit read-back instructions. Never edit prompts,
   // assistant decisions, tool call IDs/arguments, or the latest tool result.
-  const lastTool = messages.reduce((last, message, index) => message.role === 'tool' ? index : last, -1)
+  // Anthropic Messages (native route): tool results are user messages with tool_result blocks.
+  const isToolResult = (message: Json) => message.role === 'tool' || (Array.isArray(message.content) && message.content.some((p: Json) => p?.type === 'tool_result'))
+  const lastTool = messages.reduce((last, message, index) => isToolResult(message) ? index : last, -1)
   for (let index = 0; index < lastTool; index++) {
     const message = messages[index]
-    if (message.role !== 'tool' || typeof message.content !== 'string' || Buffer.byteLength(message.content) < 64_000) continue
-    const path = archive(project, Buffer.from(message.content, 'utf8'), '.txt')
-    const replacement = `[Complete tool result retained at ${path} (relative to the project folder). Read this file in ranges as needed; no source text has been truncated or summarized.]`
-    bytes += size(replacement) - size(message.content)
-    message.content = replacement
-    archived++
-    if (bytes <= trigger) return { body: JSON.stringify(body), archived }
+    const retain = (text: string) => {
+      const path = archive(project, Buffer.from(text, 'utf8'), '.txt')
+      return `[Complete tool result retained at ${path} (relative to the project folder). Read this file in ranges as needed; no source text has been truncated or summarized.]`
+    }
+    if (message.role === 'tool' && typeof message.content === 'string' && Buffer.byteLength(message.content) >= 64_000) {
+      const replacement = retain(message.content)
+      bytes += size(replacement) - size(message.content)
+      message.content = replacement
+      archived++
+      if (bytes <= trigger) return { body: JSON.stringify(body), archived }
+      continue
+    }
+    if (message.role === 'tool' || !Array.isArray(message.content)) continue
+    // Native tool_result blocks: their string content or their text blocks, largest first within the message, down to
+    // 8 KB each, so many medium results can also bring the body under the limit. Ids and order never change.
+    const pieces: { get: () => string; set: (v: string) => void }[] = []
+    for (const part of message.content) {
+      if (part?.type !== 'tool_result') continue
+      if (typeof part.content === 'string') pieces.push({ get: () => part.content, set: v => { part.content = v } })
+      else if (Array.isArray(part.content)) for (const inner of part.content)
+        if (inner?.type === 'text' && typeof inner.text === 'string') pieces.push({ get: () => inner.text, set: v => { inner.text = v } })
+    }
+    pieces.sort((x, y) => Buffer.byteLength(y.get()) - Buffer.byteLength(x.get()))
+    for (const piece of pieces) {
+      const text = piece.get()
+      if (Buffer.byteLength(text) < 8_000) break
+      const replacement = retain(text)
+      bytes += size(replacement) - size(text); piece.set(replacement); archived++
+      if (bytes <= trigger) return { body: JSON.stringify(body), archived }
+    }
   }
   throw new Error('The model request still exceeds the transport limit after preserving attachments locally. Read source files in page ranges or smaller crops, or compact the conversation. Saved files and native history are unchanged.')
 }
@@ -131,7 +166,7 @@ function payloadError(status: number, headers: Headers, text: string): boolean {
   return status === 413 && (headers.get('x-vercel-error') === 'FUNCTION_PAYLOAD_TOO_LARGE' || /request (?:entity )?too large|payload too large|FUNCTION_PAYLOAD_TOO_LARGE/i.test(text))
 }
 
-export async function startRequestTransport(options: { project: string; upstream: string; key: string; bypass?: string; onAdjust?: (count: number) => void }) {
+export async function startRequestTransport(options: { project: string; upstream: string; key: string; bypass?: string; onAdjust?: (count: number) => void; onRequest?: (hostedRequestId: string, sessionId: string) => void }) {
   const upstream = options.upstream.replace(/\/$/, '')
   const upstreamHeaders = { authorization: `Bearer ${options.key}`, ...(options.bypass ? { 'x-vercel-protection-bypass': options.bypass } : {}) }
   const token = randomBytes(24).toString('base64url')
@@ -142,10 +177,12 @@ export async function startRequestTransport(options: { project: string; upstream
       // 400 + a distinct code prevents the pinned kernel treating a byte-size failure as a
       // context-token overflow and repeatedly attempting an ineffective model compaction.
       res.writeHead(400, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: { message, type: 'invalid_request_error', code } }))
+      res.end(JSON.stringify({ type: 'error', error: { message, type: 'invalid_request_error', code } }))
     }
-    if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return }
-    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return }
+    // @ai-sdk/anthropic (native hosted route) sends its key as x-api-key; OpenAI-compatible clients as a bearer token.
+    if (req.headers.authorization !== `Bearer ${token}` && req.headers['x-api-key'] !== token) { res.writeHead(401).end(); return }
+    const path = req.url === '/v1/chat/completions' ? '/chat/completions' : req.url === '/v1/messages' ? '/messages' : null
+    if (req.method !== 'POST' || !path) { res.writeHead(404).end(); return }
     const abort = new AbortController()
     active.add(abort)
     res.once('close', () => abort.abort())
@@ -162,7 +199,7 @@ export async function startRequestTransport(options: { project: string; upstream
       try { fitted = fitRequest(raw, options.project) }
       catch (error) { fail(error instanceof Error ? error.message : 'Could not prepare source context.'); return }
       if (fitted.archived) options.onAdjust?.(fitted.archived)
-      const send = (body: string) => fetch(upstream + '/chat/completions', {
+      const send = (body: string) => fetch(upstream + path, {
         method: 'POST', headers: { ...upstreamHeaders, 'content-type': 'application/json' }, body, signal: abort.signal,
       })
       let response = await send(fitted.body)
@@ -189,6 +226,13 @@ export async function startRequestTransport(options: { project: string; upstream
           res.writeHead(413, { 'content-type': response.headers.get('content-type') ?? 'application/json' }); res.end(again); return
         }
       }
+      // The gateway's reservation id links this call to its settled cost (research data: hosted request IDs).
+      const hostedId = response.headers.get('x-humanstudy-request-id')
+      // Linked to its conversation by opencode's own session header (a subagent's call to its parent conversation).
+      const session = String(req.headers['x-opencode-parent-session-id'] ?? req.headers['x-opencode-session-id'] ?? '')
+      if (response.ok && hostedId && /^[0-9a-f-]{36}$/i.test(hostedId) && /^[\w-]{1,128}$/.test(session)) {
+        try { options.onRequest?.(hostedId, session) } catch { /* research data must never break a request */ }
+      }
       const headers: Record<string, string> = { 'content-type': response.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-store' }
       for (const name of ['retry-after', 'x-request-id', 'x-vercel-id']) {
         const value = response.headers.get(name)
@@ -209,7 +253,7 @@ export async function startRequestTransport(options: { project: string; upstream
                 : code === 'EAI_AGAIN' || code === 'ENOTFOUND' ? ' The gateway address could not be resolved.'
                   : ''
           res.writeHead(502, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ error: { message: `The model gateway connection failed.${reason} Saved work is intact.`, type: 'api_error', code: 'humanstudy_transport_error' } }))
+          res.end(JSON.stringify({ type: 'error', error: { message: `The model gateway connection failed.${reason} Saved work is intact.`, type: 'api_error', code: 'humanstudy_transport_error' } }))
         }
       }
     } finally { active.delete(abort) }

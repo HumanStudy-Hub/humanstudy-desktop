@@ -8,6 +8,7 @@ import {join,dirname} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {execFileSync,spawn} from 'node:child_process'
 import {createRequire} from 'node:module'
+process.env.HUMANSTUDY_DEV_KEYS='1' // model/variant selection is the developer path
 const binary=process.env.HUMANSTUDY_KERNEL_BIN
 if(!binary)throw Error('Set HUMANSTUDY_KERNEL_BIN to test the actual installed kernel.')
 const root=mkdtempSync(join(dirname(fileURLToPath(import.meta.url)),'.native-capabilities-')),project=join(root,'project');mkdirSync(project)

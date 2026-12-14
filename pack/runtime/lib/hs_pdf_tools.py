@@ -196,13 +196,16 @@ def hs_pdf(argv: list[str]) -> int:
         "Usage:\n"
         "  hs-pdf pages paper.pdf [--from N] [--to N] [--layout]   text, one '=== page N ===' block per page\n"
         "  hs-pdf info paper.pdf                                   page count and metadata\n"
-    )
+        "  hs-pdf render paper.pdf --pages 8,19-22 [--out DIR]     PNG images of those pages (at most %d per call)\n"
+    ) % RENDER_MAX
     if not argv or argv[0] in ("-h", "--help", "help"):
         sys.stdout.write(usage)
         return 0 if argv else 2
     cmd, rest = argv[0], argv[1:]
     if cmd == "info":
         return pdfinfo(rest)
+    if cmd == "render":
+        return render(rest)
     if cmd != "pages":
         raise ToolError(f"Error: unknown command '{cmd}'\n{usage}")
     path, first, last, layout = None, None, None, False
@@ -248,6 +251,121 @@ def hs_pdf(argv: list[str]) -> int:
             f"hs-pdf: no text on page(s) {shown}: scanned or image-only. OCR is not available in this runtime; "
             "say so to the researcher instead of guessing the content.\n"
         )
+    return 0
+
+
+RENDER_MAX = 6  # the hosted model accepts a few pictures per request; read a table a few pages at a time
+RENDER_DIR = os.path.join(".humanstudy", "tmp", "pages")
+
+
+def _page_list(spec: str) -> list[int]:
+    """Page numbers such as "8,19-22"; refuses more than RENDER_MAX pages while parsing."""
+    pages: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        a, dash, b = part.partition("-")
+        if not a.strip().isdigit() or (dash and not b.strip().isdigit()):
+            raise ToolError(f"Error: --pages takes page numbers such as 8,19-22, not '{spec}'")
+        lo, hi = int(a), int(b) if dash else int(a)
+        if lo < 1 or hi < lo:
+            raise ToolError(f"Error: bad page range '{part}'")
+        if hi - lo + 1 > RENDER_MAX or len(pages | set(range(lo, hi + 1))) > RENDER_MAX:
+            raise ToolError(f"Error: render at most {RENDER_MAX} pages per call and read them before rendering more "
+                            "(the model accepts only a few pictures at a time)")
+        pages.update(range(lo, hi + 1))
+    if not pages:
+        raise ToolError(f"Error: --pages takes page numbers such as 8,19-22, not '{spec}'")
+    return sorted(pages)
+
+
+RENDER_MAX_BYTES = 700_000  # the hosted gateway refuses a picture over 1,000,000 base64 bytes
+
+
+def _save_page(page, target: str, dpi: int) -> None:
+    """Render one page small enough for the gateway, written atomically (never through an existing link).
+    Shrinks the page, then tries greyscale; refuses a page that still does not fit."""
+    import tempfile
+
+    scale, grey = dpi / 72, False
+    while True:
+        image = page.render(scale=scale).to_pil()
+        if grey:
+            image = image.convert("L")
+        fd, tmp = tempfile.mkstemp(suffix=".png", dir=os.path.dirname(target) or ".")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                image.save(f, format="PNG", optimize=True)
+            if os.path.getsize(tmp) <= RENDER_MAX_BYTES:
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, target)
+                return
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        if scale > 0.75:
+            scale = max(0.75, scale * 0.8)
+        elif not grey:
+            grey = True
+        else:
+            raise ToolError("Error: a page is too large to send as a picture even when shrunk; read its text with "
+                            "hs-pdf pages, and say which parts could not be checked against the page")
+
+
+def render(rest: list[str]) -> int:
+    """Write the chosen physical pages as PNG files the assistant can open and look at."""
+    path, spec, out, dpi = None, None, RENDER_DIR, 150
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--pages", "--out", "--dpi"):
+            if i + 1 >= len(rest):
+                raise ToolError(f"Error: {a} needs a value")
+            v = rest[i + 1]
+            if a == "--pages":
+                spec = v
+            elif a == "--out":
+                out = v
+            else:
+                try:
+                    dpi = max(72, min(220, int(v)))
+                except ValueError:
+                    raise ToolError("Error: --dpi needs a number") from None
+            i += 2
+            continue
+        if a.startswith("-"):
+            raise ToolError(f"Error: unknown option {a}")
+        if path is not None:
+            raise ToolError("Error: give one PDF")
+        path = a
+        i += 1
+    if path is None or not spec:
+        raise ToolError("Usage: hs-pdf render paper.pdf --pages 8,19-22 [--out DIR]")
+    if not os.path.isfile(path):
+        raise ToolError(f"Error: Couldn't open file '{path}'.")
+    here = os.path.realpath(os.getcwd())
+    target_dir = os.path.realpath(out)
+    if target_dir != here and not target_dir.startswith(here + os.sep):
+        raise ToolError("Error: --out must be a folder inside the project")
+    pages = _page_list(spec)
+    import pypdfium2 as pdfium
+
+    os.makedirs(out, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    doc = pdfium.PdfDocument(path)
+    try:
+        n = len(doc)
+        missing = [p for p in pages if p > n]
+        if missing:
+            raise ToolError(f"Error: {path} has {n} pages; no page {', '.join(map(str, missing))}")
+        for p in pages:
+            target = os.path.join(out, f"{stem}-page-{p:03d}.png")
+            _save_page(doc[p - 1], target, dpi)
+            _write(f"page {p}: {target}\n", "-")
+    finally:
+        doc.close()
+    _write("Open each file with the read tool to look at the page. Numbers are physical pages (as in hs-pdf pages).\n", "-")
     return 0
 
 

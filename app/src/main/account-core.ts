@@ -11,6 +11,8 @@ export interface DesktopConfig {
   supabaseKey: string
   defaultModel: string
   models: string[]
+  /** Models the gateway serves in Anthropic's native Messages format (PDFs, pictures, caching). Empty: not offered. */
+  nativeMessages?: string[]
   authOrigin?: string
 }
 
@@ -45,8 +47,11 @@ export interface AccountDeps {
   writeStore(s: AccountStore): void
   encrypt(plain: string): string
   decrypt(cipher: string): string | null
-  /** True when the user saved an OpenRouter key in Settings (it takes precedence). */
+  /** Developer path (HUMANSTUDY_DEV_KEYS=1): an OpenRouter key replaces hosted access entirely. */
   hasOwnKey(): boolean
+  /** The researcher's own API key chosen for the assistant in Settings, if its key is saved. Hosted access
+   *  stays available alongside it (simulations use it). */
+  ownChoice?(): { provider: 'openai' | 'anthropic' | 'google' | 'openrouter'; model?: string } | null
   now?(): number
 }
 
@@ -126,6 +131,7 @@ export function createAccount(deps: AccountDeps) {
         supabaseKey: c.supabaseKey,
         defaultModel: typeof c.defaultModel === 'string' ? c.defaultModel : '',
         models: Array.isArray(c.models) ? c.models.filter((m): m is string => typeof m === 'string') : [],
+        nativeMessages: Array.isArray(c.nativeMessages) ? c.nativeMessages.filter((m): m is string => typeof m === 'string') : [],
         ...(typeof c.authOrigin === 'string' ? { authOrigin: validAuthOrigin(c.authOrigin) } : {}),
       }
       const store = deps.readStore()
@@ -216,6 +222,10 @@ export function createAccount(deps: AccountDeps) {
     }
   }
 
+  function ownChoice(): { provider: 'openai' | 'anthropic' | 'google' | 'openrouter'; model?: string } | null {
+    try { return deps.ownChoice?.() ?? null } catch { return null }
+  }
+
   // ---- public -------------------------------------------------------------------------
   function status(): AccountStatus {
     const s = getSession()
@@ -228,6 +238,8 @@ export function createAccount(deps: AccountDeps) {
       keyExpiresAt: unlocked ? k.expiresAt : undefined,
       server,
       modelAccess: deps.hasOwnKey() ? 'own-key' : unlocked ? 'hosted' : 'none',
+      // Signed in only: consent to the research data and the account the pilot attributes it to come first.
+      ...(s && ownChoice() ? { ownKey: ownChoice()! } : {}),
       ...(cachedConfig()?.models.length ? { models: cachedConfig()?.models } : {}),
     }
   }
@@ -395,7 +407,7 @@ export function createAccount(deps: AccountDeps) {
   }
 
   /** What the kernel needs for hosted access, or null when hosted access is not in use. */
-  function hostedAccess(preferredModel: string): { server: string; key: string; model: string; models: string[] } | null {
+  function hostedAccess(preferredModel: string): { server: string; key: string; model: string; models: string[]; native: string[] } | null {
     const st = status()
     if (st.modelAccess !== 'hosted') return null
     const k = getKey()
@@ -404,7 +416,7 @@ export function createAccount(deps: AccountDeps) {
     const models = c?.models.length ? c.models : [c?.defaultModel || preferredModel]
     const model = models.includes(preferredModel) ? preferredModel : c?.defaultModel || models[0] || preferredModel
     if (!models.includes(model)) models.push(model)
-    return { server, key: k.key, model, models }
+    return { server, key: k.key, model, models, native: (c?.nativeMessages ?? []).filter(m => models.includes(m)) }
   }
 
   // Remaining hosted allowance. Never throws: any failure (offline, 401, 404 before the server

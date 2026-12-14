@@ -7,6 +7,9 @@ import { mkdir, writeFile, realpath, open, unlink } from 'node:fs/promises'
 import { constants, readFileSync, unlinkSync, statSync } from 'node:fs'
 import { join, sep } from 'node:path'
 
+/** Upstream statuses worth a retry (the run client's RETRY_STATUS); all others are final. */
+const RETRYABLE_UPSTREAM = new Set([408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524])
+
 /** The only sandbox-exec the relay trusts; never looked up on PATH. */
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec'
 /** Relay + sandbox only where the OS can confine package code (macOS with its system sandbox-exec).
@@ -194,7 +197,12 @@ export async function startModelRelay(options: RelayOptions) {
           settle(0); refunded += charge
           await logUsage({ event: 'refunded', model: options.model, reserved: -charge, upstream_status: upstream.status })
         } else { settle(charge); await logUsage({ event: 'failed', model: options.model, reserved: charge, upstream_status: upstream.status }) }
-        return fail(502, 'Model provider rejected the request.')
+        // Keep the retry class: the run client retries 408/409/425/429/5xx and gives up on everything else. A request
+        // the gateway refuses for good (bad request, no allowance, no access) must not be resent five more times.
+        const detail = upstream.status === 429 ? await upstream.text().catch(() => '') : ''
+        if (upstream.status === 429 && /allowance/i.test(detail)) return fail(402, 'Hosted model allowance is unavailable or exhausted.')
+        if (RETRYABLE_UPSTREAM.has(upstream.status)) return fail(upstream.status === 429 ? 429 : 502, 'Model provider is busy; try again.')
+        return fail(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502, 'Model provider rejected the request.')
       }
       const reply = await upstream.json() as any
       if (!semanticId(requestId) && semanticId(reply.id)) res.setHeader('x-request-id', reply.id)

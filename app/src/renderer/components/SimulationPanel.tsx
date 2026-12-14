@@ -367,14 +367,19 @@ export function SimulationPanel(props: Props) {
                   </>}
                   {rest.length > 0 && <>
                     <p>{t('sim.incomplete')}</p>
-                    <ul className="sim-missing">{rest.map((p) => <li key={p.kind === 'scientific' ? `${p.check}:${p.reason}` : `${p.file}:${p.kind}`}>{problemText(p)}</li>)}</ul>
+                    <ul className="sim-missing">{rest.flatMap((p) => p.kind === 'scientific' && p.arms?.length
+                      // One line per participant group protocol.json marks as blocked; the agent still gets the full reason.
+                      ? p.arms.map((a, i) => <li key={`${p.check}:arm:${i}`}><span className="sim-missing-id">{a.id}</span> {armWhy(a.why)}</li>)
+                      : [<li key={p.kind === 'scientific' ? `${p.check}:${p.reason}` : `${p.file}:${p.kind}`}>{problemText(p)}</li>])}</ul>
                   </>}
+                  <div className="sim-actions sim-ready-actions">
                   {needsSupportedProtocol && <button className="primary" onClick={build} disabled={agentBusy}>{t('sim.prepare_protocol')}</button>}
                   {canCheck && <button className={needsSupportedProtocol ? 'ghost' : 'primary'} disabled={executing} onClick={() => void check()}>{t(executing ? 'sim.checking' : needsSupportedProtocol ? 'sim.check_legacy_findings' : 'sim.check_readiness')}</button>}
                   {problems.length > 0 && !rest.some((p) => p.kind === 'scientific' && ['isolation', 'runtime'].includes(p.check)) && <button className="link" onClick={() => props.onAsk(rest.length
                     ? t('sim.complete_prompt', { pkg: what, what: problems.map(problemText).join(t('sim.list_sep')) })
                     : stuck.length ? t('sim.text_blocked_prompt', { what: stuck.map(problemText).join(t('sim.list_sep')) })
                     : t('sim.text_prompt', { what: wording.map(problemText).join(t('sim.list_sep')) }))}>{t(rest.length ? 'sim.ask_complete' : stuck.length ? 'sim.ask_text_blocked' : 'sim.ask_text')}</button>}
+                  </div>
                 </>)
               })() : <p className="muted small">{t('sim.checking')}</p>}
             </section>
@@ -478,6 +483,13 @@ export function SimulationPanel(props: Props) {
       )}
     </div>
   )
+}
+
+/** A blocked group's reason without the gap label the agent appends for itself, e.g. "(source_unavailable)". */
+function armWhy(why: string): string {
+  const plain = why.replace(/\s*\((?:source_unavailable|not_reported)\)(?=[.;,]?\s*$)/, '').trim()
+  // Never strip the only explanation there is.
+  return /[\p{L}\p{N}]/u.test(plain) ? plain : why.trim()
 }
 
 function problemText(p: PackageProblem): string {

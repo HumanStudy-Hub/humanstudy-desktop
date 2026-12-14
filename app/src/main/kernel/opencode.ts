@@ -1,6 +1,7 @@
 import { nativeRoute, hideCredentials } from './native-api'
 import { relayDescriptor, relaySupported } from '../model-relay'
 import { startRequestTransport } from './request-transport'
+import { isOwnProvider, ownKey, startOwnKeyProxy, type OwnKeyProxy, type OwnProviderId } from './own-keys'
 import { NATIVE_SESSION_MUTATIONS, NATIVE_TURNS, type NativeRequest, type NativeSelection } from '../../shared/native'
 import { validateAnswers, type KernelQuestion } from '../../shared/question'
 // opencode kernel: one `opencode serve` process per project directory, driven over HTTP + SSE.
@@ -77,6 +78,14 @@ export const BUILD_MODEL = 'anthropic/claude-sonnet-5.5'
  *  (packages/opencode/src/config/humanstudy.ts in HumanStudy-Hub/opencode). Any other hosted model
  *  the server offers is declared in the inline config. */
 const BAKED_HOSTED_MODELS = ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash']
+/** Claude's input price is 5x past 100,000 tokens (long context). With `input` set, opencode compacts the
+ *  conversation at input - 20,000 (80,000 tokens), so a long Build never runs at the long-context price.
+ *  The gateway refuses max_tokens over 32,768. */
+const HOSTED_LIMIT = { context: 200000, input: 100000, output: 32000 }
+/** Hosted models known to see images: the assistant reads rendered paper pages, so only these are offered. */
+const imageCapable = (id: string): boolean => /^anthropic\/claude-/.test(id)
+/** Hosted models known not to see images: participants only. A configured model of this kind is replaced. */
+const textOnly = (id: string): boolean => id.startsWith('deepseek/')
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -117,6 +126,8 @@ interface Server {
   /** Set when this app stopped the process on purpose (dispose, restart), so its exit is not an error. */
   intentional?: boolean
   transport?: Awaited<ReturnType<typeof startRequestTransport>>
+  /** The researcher's own API key: a loopback proxy that adds the key (kernel/own-keys.ts). */
+  ownProxy?: OwnKeyProxy
 }
 
 /** Plain words for an unexpected assistant-process exit. Exported for tests. */
@@ -197,6 +208,12 @@ export class OpencodeKernel implements Kernel {
   private provider: string
   private model: string
   private hostedModels: string[]
+  /** Gateway request ids not yet reported, per conversation (opencode session); attached to its next usage report. */
+  private readonly hostedRequests = new Map<string, { ids: string[]; dropped: number }>()
+  /** Hosted models the gateway serves in Anthropic's native format (account config `nativeMessages`). */
+  private hostedNative: string[]
+  /** Set when the assistant uses the researcher's own key for this provider. */
+  private own?: OwnProviderId
   private readyTimeoutMs: number
   private permission: 'ask' | 'project'
   /** Fixed at construction: whether simulations use the per-run relay (see OpencodeOptions.relay). */
@@ -216,13 +233,28 @@ export class OpencodeKernel implements Kernel {
     // An empty provider means "do not force a model" (no hosted access and no dev key).
     this.provider = opts.provider ?? process.env.HUMANSTUDY_PROVIDER ?? DEFAULT_PROVIDER
     this.model = opts.model ?? process.env.HUMANSTUDY_MODEL ?? DEFAULT_MODEL
+    // A saved text-only choice from an older version would leave the assistant unable to read page images.
+    if (this.provider === HOSTED_PROVIDER && process.env.HUMANSTUDY_DEV_KEYS !== '1' && !imageCapable(this.model)) this.model = DEFAULT_MODEL
     let offers: unknown
     try { offers = JSON.parse(process.env.HUMANSTUDY_HOSTED_MODELS ?? '[]') } catch { /* use known models */ }
     this.hostedModels = [...new Set([this.model, BUILD_MODEL,
       ...(Array.isArray(offers) ? offers.filter((id): id is string => typeof id === 'string' && /^[\w./:-]+$/.test(id)) : []),
     ])]
-    // Own OpenRouter keys are a developer path only.
+    let native: unknown
+    try { native = JSON.parse(process.env.HUMANSTUDY_HOSTED_NATIVE ?? '[]') } catch { /* not offered */ }
+    this.hostedNative = Array.isArray(native) ? native.filter((id): id is string => typeof id === 'string' && imageCapable(id)) : []
+    // Own OpenRouter keys in the environment are a developer path only.
     if (this.provider === 'openrouter' && !(process.env.HUMANSTUDY_DEV_KEYS === '1' && process.env.OPENROUTER_API_KEY)) this.provider = ''
+    // The researcher's own API key, chosen in Settings, wins over hosted access for the assistant; the model is
+    // theirs to choose (empty: the provider's default). Simulations keep using hosted access.
+    const own = opts.provider === undefined ? process.env.HUMANSTUDY_OWN_PROVIDER : undefined
+    if (isOwnProvider(own)) {
+      this.own = own
+      this.provider = own
+      this.model = opts.model ?? process.env.HUMANSTUDY_OWN_MODEL ?? ''
+      // A chosen key that cannot be read fails closed in the proxy (it says to replace the key) rather than
+      // silently moving the conversation to hosted access.
+    }
     this.readyTimeoutMs = opts.readyTimeoutMs ?? 30_000
     this.permission = opts.permission ?? (process.env.HUMANSTUDY_PERMISSION === 'ask' ? 'ask' : 'project')
     this.relay = opts.relay ?? relaySupported()
@@ -376,7 +408,8 @@ export class OpencodeKernel implements Kernel {
 
   private hostedBuildModel(allowed: string[], explicit?: string): { providerID: string; modelID: string } {
     if (explicit && !allowed.includes(explicit)) throw new Error('This account cannot use the selected hosted model. Choose an available model and retry the Build.')
-    const modelID = explicit ?? [BUILD_MODEL, ...this.hostedModels, ...BAKED_HOSTED_MODELS].find(model => allowed.includes(model))
+    const usable = this.nativeHosted() ?? this.agentModels()
+    const modelID = explicit ?? [BUILD_MODEL, ...usable].filter(model => usable.includes(model)).find(model => allowed.includes(model))
     if (!modelID) throw new Error('No hosted Build model is available for this account. Check your hosted allowance and try again.')
     return { providerID: HOSTED_PROVIDER, modelID }
   }
@@ -389,7 +422,7 @@ export class OpencodeKernel implements Kernel {
     if (s.stopping) throw new Error('Wait for this conversation to stop before starting another turn.')
     if (s.buildLookup) throw new Error('The Build is already checking available models.')
     const selected = s.selection?.model
-    let model = selected ?? (this.provider ? { providerID: this.provider, modelID: this.model } : undefined)
+    let model = selected ?? (this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined)
     if (options?.purpose === 'build' && (selected?.providerID ?? this.provider) === HOSTED_PROVIDER) {
       const lookup = new AbortController()
       s.buildLookup = lookup
@@ -438,6 +471,9 @@ export class OpencodeKernel implements Kernel {
     if (NATIVE_SESSION_MUTATIONS.has(request.operation) && s.inFlight) throw Error('Stop the current response before changing this session.')
     if (request.operation === 'select') {
       const input = request.input ?? {}, next: NativeSelection = { ...s.selection }
+      // Researchers do not choose models or variants on the hosted provider; the developer path may.
+      if (this.provider === HOSTED_PROVIDER && process.env.HUMANSTUDY_DEV_KEYS !== '1' && ('model' in input || 'variant' in input))
+        throw Error('The assistant model is fixed in HumanStudy Hub.')
       if ('agent' in input) {
         const agents = await (await this.request(s.server, 'GET', '/agent')).json() as Array<{name:string;hidden?:boolean;mode?:string}>
         if (typeof input.agent !== 'string' || !agents.some(a => a.name === input.agent && !a.hidden && a.mode!=='subagent')) throw Error('Unknown agent.')
@@ -487,13 +523,13 @@ export class OpencodeKernel implements Kernel {
       const hash=createHash('sha256').update(JSON.stringify(history)).digest('hex')
       if(request.input?.previewHash!==hash)throw Error('Review the current conversation before sharing. It may have changed since the preview opened.')
     }
-    const defaults = { providerID: this.provider, modelID: this.model }
+    const defaults = this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined
     const route = nativeRoute(sessionId, request, s.selection ?? {}, defaults)
     const turn = NATIVE_TURNS.has(request.operation)
     if (turn) {
       if (s.stopping) throw new Error('Wait for this conversation to stop before starting another turn.')
       if (s.buildLookup) throw new Error('The Build is already checking available models.')
-      s.turnModel = s.selection?.model ?? (this.provider ? { providerID: this.provider, modelID: this.model } : undefined)
+      s.turnModel = s.selection?.model ?? (this.provider && this.model ? { providerID: this.provider, modelID: this.model } : undefined)
       s.turnBaseline = new Set(s.roles.keys()); s.inFlight = true; s.awaitingAssistant = true; s.expectUserIdentity = request.operation!=='compact'; s.failed = false
       s.lastActivity = this.clock(); s.lastProbe = 0; s.idleSince = undefined; s.stalled = false
       s.lastAutoReject = undefined
@@ -768,6 +804,28 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     }).finally(() => this.autoReplies.delete(perm.id))
   }
 
+  /** The conversation's gateway calls since its previous usage report: this message's call, plus its title call or a
+   *  subagent's calls, and a call interrupted before it completed. Exact per conversation, not per message. */
+  private takeHostedRequests(sessionId: string): { hosted_request_ids?: string[]; hosted_request_ids_dropped?: number } {
+    const entry = this.hostedRequests.get(sessionId)
+    if (!entry?.ids.length) return {}
+    this.hostedRequests.delete(sessionId)
+    return { hosted_request_ids: entry.ids, ...(entry.dropped ? { hosted_request_ids_dropped: entry.dropped } : {}) }
+  }
+
+  /** The native models the assistant may use, when the gateway serves its configured model natively; else null. */
+  private nativeHosted(): string[] | null {
+    if (!this.hostedNative.includes(this.model)) return null
+    return this.agentModels().filter(id => this.hostedNative.includes(id))
+  }
+
+  /** The hosted models the assistant may use: registered in the config and able to see images. */
+  private agentModels(): string[] {
+    // Only models known to see images; the developer path also keeps its configured model (e.g. a test fixture).
+    const dev = process.env.HUMANSTUDY_DEV_KEYS === '1'
+    return this.hostedModels.filter((id, i) => imageCapable(id) || (dev && i === 0 && !textOnly(id)))
+  }
+
   private permissionMode(): 'ask' | 'project' {
     return this.permission
   }
@@ -805,7 +863,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
   }
 
   private configContent(transport?: { baseURL: string; token: string }): string {
-    const model = this.provider ? `${this.provider}/${this.model}` : undefined
+    const model = this.provider && this.model ? `${this.provider}/${this.model}` : undefined
     // The fork bakes in the humanstudy provider, its models and the share/autoupdate/telemetry defaults.
     // Here only what the app decides per run: the chosen model (inline config outranks any config file)
     // and edit/bash approval, which the app answers (user prompt, or auto-approval in the project, see handle()).
@@ -818,11 +876,38 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       permission: { edit: 'ask', bash: BASH_PERMISSION, external_directory: 'ask' },
     }
     if (this.provider === HOSTED_PROVIDER) {
+      // Researchers do not choose models: only the HumanStudy provider, and only models that can see images.
+      cfg.enabled_providers = [HOSTED_PROVIDER]
+      // Native: the gateway serves the assistant's model in Anthropic's own Messages format, so the provider speaks
+      // it (@ai-sdk/anthropic, bundled in opencode): PDFs, pictures and prompt caching work as with an own key.
+      const native = this.nativeHosted()
+      if (native) {
+        cfg.provider = { [HOSTED_PROVIDER]: { npm: '@ai-sdk/anthropic',
+          ...(transport ? { options: { baseURL: transport.baseURL, apiKey: transport.token } } : {}),
+          whitelist: native,
+          models: Object.fromEntries(native.map(id => [id, {
+            ...(!BAKED_HOSTED_MODELS.includes(id) ? { name: id } : {}),
+            tool_call: true, attachment: true,
+            modalities: { input: ['text', 'image', 'pdf'], output: ['text'] },
+            limit: HOSTED_LIMIT,
+          }])) } }
+        return JSON.stringify(cfg)
+      }
       cfg.provider = { [HOSTED_PROVIDER]: { ...(transport ? { options: { baseURL: transport.baseURL, apiKey: transport.token } } : {}),
+        whitelist: this.agentModels(),
         models: Object.fromEntries(this.hostedModels.map(id => [id, {
           ...(!BAKED_HOSTED_MODELS.includes(id) ? { name: id, tool_call: true } : {}),
+          // Declared here as well: the baked definitions are absent when the key travels through the relay, and
+          // a model without a declared image input cannot see rendered pages. No PDF: the gateway takes text and
+          // images only, so opencode refuses a PDF locally instead of sending a request the gateway rejects.
+          ...(imageCapable(id) ? { attachment: true, modalities: { input: ['text', 'image'], output: ['text'] }, limit: HOSTED_LIMIT } : {}),
           variants: { 'humanstudy-recovery': { reasoningEffort: 'low' } },
         }])) } }
+    }
+    // The researcher's own key: only that provider, reached through the loopback proxy (its token, never the key).
+    if (this.own) {
+      cfg.enabled_providers = [this.own]
+      cfg.provider = { [this.own]: { options: transport ? { baseURL: transport.baseURL, apiKey: transport.token } : {} } }
     }
     // Developer path only (HUMANSTUDY_DEV_KEYS=1): the key stays in the env, opencode substitutes it.
     if (this.provider === 'openrouter' && transport) cfg.provider = { openrouter: { options: { apiKey: transport.token, baseURL: transport.baseURL } } }
@@ -869,7 +954,8 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       // simulation code can read it too; the run confirmation says so (sim.note_key).
       delete env.HUMANSTUDY_RELAY_REQUIRED
       delete env.HUMANSTUDY_RELAY_DESCRIPTOR
-      if (this.provider !== HOSTED_PROVIDER) delete env.HUMANSTUDY_DESKTOP_KEY
+      // Hosted access stays for simulations when the assistant uses the researcher's own key.
+      if (this.provider !== HOSTED_PROVIDER && !this.own) delete env.HUMANSTUDY_DESKTOP_KEY
     }
     return env
   }
@@ -878,23 +964,32 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     if (this.disposed) throw new Error('kernel disposed')
     const port = await freePort()
     const password = randomBytes(24).toString('base64url')
-    const transportKey = this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_DESKTOP_KEY : this.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : undefined
+    const ownProxy = this.own ? await startOwnKeyProxy(this.own) : undefined
+    if (this.disposed) { ownProxy?.close(); throw new Error('kernel disposed') }
+    const transportKey = this.own ? undefined : this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_DESKTOP_KEY : this.provider === 'openrouter' ? process.env.OPENROUTER_API_KEY : undefined
     const transport = transportKey ? await startRequestTransport({
       project: dir,
       upstream: this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_HOSTED_BASEURL || 'https://humanstudy-hub.com/api/desktop/v1' : 'https://openrouter.ai/api/v1',
       key: transportKey,
       bypass: this.provider === HOSTED_PROVIDER ? process.env.HUMANSTUDY_SERVER_BYPASS : undefined,
+      onRequest: (id, session) => {
+        const entry = this.hostedRequests.get(session) ?? { ids: [], dropped: 0 }
+        entry.ids.push(id)
+        // Bounded; an overflow is counted rather than silently lost.
+        if (entry.ids.length > 200) { entry.dropped += entry.ids.length - 200; entry.ids = entry.ids.slice(-200) }
+        this.hostedRequests.set(session, entry)
+      },
       onAdjust: () => {
         for (const [id, state] of this.sessions) if (state.server.dir === dir && state.inFlight)
           this.emitter.emit({ sessionId: id, type: 'status', text: 'Preparing source context', detail: 'Full source files are kept locally and can be reopened for verification.' })
       },
     }) : undefined
-    if (this.disposed) { transport?.close(); throw new Error('kernel disposed') }
+    if (this.disposed) { transport?.close(); ownProxy?.close(); throw new Error('kernel disposed') }
     // Packaged Electron pages send file:// as their WebSocket origin. PTY access still
     // requires a single-use ticket issued through the authenticated main process.
     const proc = spawn(this.binary, ['serve', '--port', String(port), '--hostname', '127.0.0.1', '--cors', 'file://'], {
       cwd: dir,
-      env: { ...this.kernelEnv(password, transport), ...(this.relay && process.env.HUMANSTUDY_RELAY_DIR ? { HUMANSTUDY_RELAY_DESCRIPTOR: relayDescriptor(process.env.HUMANSTUDY_RELAY_DIR, dir) } : {}) },
+      env: { ...this.kernelEnv(password, ownProxy ?? transport), ...(this.relay && process.env.HUMANSTUDY_RELAY_DIR ? { HUMANSTUDY_RELAY_DESCRIPTOR: relayDescriptor(process.env.HUMANSTUDY_RELAY_DIR, dir) } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const server: Server = {
@@ -908,6 +1003,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       stderrTail: '',
       eventsOnline: false,
       transport,
+      ownProxy,
     }
     this.live.add(server)
     this.current.set(dir, server)
@@ -917,7 +1013,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     proc.stdout?.on('data', keep)
     proc.stderr?.on('data', keep)
     proc.on('exit', (code, signal) => {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.exited = true
       server.sse.abort()
       this.live.delete(server)
@@ -938,7 +1034,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       }
     })
     proc.on('error', () => {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.exited = true
     })
 
@@ -947,11 +1043,19 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       server.connected = this.openEvents(server)
       await server.connected
     } catch (err) {
-      transport?.close()
+      transport?.close(); ownProxy?.close()
       server.intentional = true
       proc.kill('SIGKILL')
       const tail = redact(server.stderrTail).trim().split('\n').slice(-5).join('\n')
       throw new Error(`${(err as Error).message}${tail ? `\nopencode output:\n${tail}` : ''}`)
+    }
+    // An own key without a chosen model: use opencode's default model for that provider, so every turn names a real model.
+    if (this.own && !this.model) {
+      try {
+        const info = await (await this.request(server, 'GET', '/provider')).json() as { default?: Record<string, unknown> }
+        const id = info.default?.[this.own]
+        if (typeof id === 'string' && id) this.model = id
+      } catch { /* opencode then chooses its own default */ }
     }
     return server
   }
@@ -977,7 +1081,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
   private killAll(sig: NodeJS.Signals): void {
     for (const srv of this.live) {
       srv.intentional = true
-      srv.transport?.close()
+      srv.transport?.close(); srv.ownProxy?.close()
       srv.sse.abort()
       if (!srv.exited) srv.proc.kill(sig)
     }
@@ -1254,6 +1358,12 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
               output: Number(t.output) || 0,
               reasoning: Number(t.reasoning) || 0,
               cost: typeof info.cost === 'number' ? info.cost : undefined,
+              // Without these, research data cannot tell cached context from new input (cost analysis).
+              cache_read: Number(t.cache?.read) || 0,
+              cache_write: Number(t.cache?.write) || 0,
+              ...(typeof info.modelID === 'string' && info.modelID ? { model: info.modelID } : {}),
+              // The calls since the previous report in this folder (normally this message's one call).
+              ...(this.takeHostedRequests(sessionId)),
             },
           })
         }
@@ -1606,6 +1716,7 @@ function redact(s: string): string {
   return s
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
     .replace(/\b(sk|pk|rk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
     .replace(/("?(?:api[_-]?key|apiKey|password|token|secret)"?\s*[:=]\s*)"?[^"\s,}]+"?/gi, '$1[redacted]')
 }
 

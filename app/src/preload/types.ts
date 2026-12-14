@@ -110,6 +110,8 @@ export interface Thread {
   updatedAt: string
   /** Kernel implementation that holds the session ("opencode" | "mock"). */
   kernel: string
+  /** The model route this conversation started on ("humanstudy", "own:anthropic", ...); it never changes. */
+  route?: string
   /** Live kernel session; send/abort/reply on it with window.humanstudy.kernel. Empty until started. */
   kernelSessionId: string
   messages: ThreadMessage[]
@@ -345,9 +347,13 @@ export interface Settings {
   projectsRoot: string
   /** Notify (and bounce the Dock) when the agent finishes while the app is in the background. */
   notifications: boolean
+  /** The assistant uses the researcher's own API key for this provider instead of the hosted model. */
+  ownProvider?: ProviderStatus['id'] | ''
+  /** Model id at that provider (its own naming, e.g. claude-sonnet-5); empty means the provider's default. */
+  ownModel?: string
 }
 export interface ProviderStatus {
-  id: 'openrouter' | 'anthropic' | 'deepseek'
+  id: 'openai' | 'anthropic' | 'google' | 'openrouter'
   label: string
   configured: boolean
 }
@@ -397,6 +403,8 @@ export interface AccountStatus {
   server: string
   /** Which model access new sessions use: hosted (via the Hub), none, or own-key (hidden developer path). */
   modelAccess: 'hosted' | 'own-key' | 'none'
+  /** Set when the assistant uses the researcher's own API key (Settings > Models). Simulations still use hosted access. */
+  ownKey?: { provider: ProviderStatus['id']; model?: string }
   /** Hosted model ids from the server config (cached), when known. */
   models?: string[]
 }
@@ -465,6 +473,8 @@ export interface AppInfo {
   home?: string
   /** HUMANSTUDY_DEV_KEYS=1: developer path with own provider keys and kernel details. Hidden by default. */
   devKeys?: boolean
+  /** Own API keys can be used (desktop only). */
+  ownKeys?: boolean
 }
 
 export interface SupportRequest {
