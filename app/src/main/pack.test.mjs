@@ -350,6 +350,12 @@ print(json.dumps({'status': meta['status'], 'completed': meta['participants']['c
   // S9: the engine's scores (hsenv.score via run_study), with their labels and not-computable reasons.
   assert.match(tech, /Scores — offline report, not a leaderboard/)
   assert.match(tech, /<b>Significance agreement<\/b>/, 'reward names in words')
+  // 0.8.12: one plain sentence per result up front; scores in plain words, engine codes collapsed under "Engine codes".
+  assert.match(front, /What this run found/)
+  assert.match(tech, /How closely the AI matched the paper/)
+  assert.match(tech, /The paper does not print how much people(?:'|&#x27;)s answers varied \(the SD\)\./, 'not computable: the plain reason')
+  const [, codes] = tech.split(/data-hs-control="engine-codes"[^>]*>Engine codes<\/summary>/)
+  assert.ok(codes && /engine code: significance_match-v1/.test(codes), 'raw codes only under Engine codes')
   assert.match(tech, /<code class="hs-code">engine code: significance_match-v1<\/code>/, 'raw codes only in a labelled code line')
   assert.match(page, /significance_match-v1/)
   assert.match(tech, /unofficial comparison: values only, no pass or fail/, '5 per arm, the paper had 10')
@@ -496,7 +502,7 @@ test('review 2 S10: run outputs carry no key-like strings; a planted key in the 
   }
 })
 
-test('review 2 S8: the direction is compared for like metrics only; otherwise "not compared (different metric)"', { skip: !python311 }, async () => {
+test('review 2 S8: the direction is compared for like metrics only; otherwise "not compared (different metric)"; an unsigned metric is not called different (0.8.12)', { skip: !python311 }, async () => {
   const proj = await protocolProject()
   const r = spawnSync(python311, ['-B', '-c', `import sys, json; sys.path.insert(0, '.opencode/skills/run'); import protocol_report as P
 e = {"id": "e", "contrast": {"treatment": "t", "reference": "r"}}
@@ -514,7 +520,7 @@ print(json.dumps(out))`], { cwd: proj, encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   assert.deepEqual(JSON.parse(r.stdout), {
     cells: [false, null, 'risk_difference'], odds_ratio: [null, 'different metric', 'odds_ratio'],
-    no_metric: [null, 'different metric', null], estimate: [false, null, 'risk_difference'], unsigned: [null, 'different metric', 'cramers_v'],
+    no_metric: [null, null, null], estimate: [false, null, 'risk_difference'], unsigned: [null, null, 'cramers_v'],
   })
 })
 

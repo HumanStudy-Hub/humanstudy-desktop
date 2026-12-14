@@ -9,6 +9,8 @@ import { simulationScope, simulationLimits } from '../../shared/simulation-scope
 import { estimateRun, hasParticipantData, headline, isResult, parseProgress, parseSummary, runDate, runFolders, runState, simulationPlan, costRange, type SimProgress, type SimRunFiles, type SimStage, type SimSummary } from '../../shared/simulation-run'
 import { packageStamp, readinessStamp, runConfirmation, type PackageProblem, type PackageReadiness } from '../../shared/package-readiness'
 import { shortModelName } from './ModelPicker'
+import { isMaterialGap } from '../../shared/material-gap'
+import { shownGroups } from '../../shared/protocol-arms'
 import { formatTokens, MAX_PER_CONDITION, protocolRunLimits, runLimits } from '../../shared/run-limits'
 import { ArtifactFrame, type ArtifactStudy } from './ArtifactFrame'
 import { versionedUrl } from '../../shared/file-version'
@@ -126,6 +128,18 @@ export function SimulationPanel(props: Props) {
   const built = route !== null
   const hasProtocolFile = project.tree.some((e) => e.rel === 'protocol.json')
   const runConditions = route === 'protocol' ? readiness?.protocol?.arms ?? [] : plan.conditions
+  // Participant groups by the names researchers read (protocol.json labels); ids stay in tooltips.
+  const armList = readiness?.protocol?.armList ?? []
+  const armLabel = (id: string) => armList.find((a) => a.id === id)?.label ?? id
+  const blockedArms = armList.filter((a) => !a.runnable)
+  const runnableMore = readiness?.protocol?.runnableMore ?? 0
+  const blockedMore = readiness?.protocol?.blockedMore ?? 0
+  const shownArms = shownGroups(armList, route === 'protocol' ? runConditions as string[] : [], runnableMore)
+  // Two groups with the same label are told apart by their id, in muted text.
+  const sameLabel = (label: string) => armList.filter((a) => a.label === label).length > 1
+  const armName = (a: { id: string; label: string }) => <>{a.label}{sameLabel(a.label) && a.label !== a.id && <span className="muted small"> ({a.id})</span>}</>
+  // Advice on pasting original text only where a group lacks material; other reasons speak for themselves.
+  const materialGap = isMaterialGap
   // The program's section-12 scope gates a package run; a protocol run is gated by the protocol's own checks and
   // its measured budget (a protocol-only project has no section 12).
   const scopeReady = route === 'protocol' || scope.ready
@@ -369,8 +383,9 @@ export function SimulationPanel(props: Props) {
                     <p>{t('sim.incomplete')}</p>
                     <ul className="sim-missing">{rest.flatMap((p) => p.kind === 'scientific' && p.arms?.length
                       // One line per participant group protocol.json marks as blocked; the agent still gets the full reason.
-                      ? p.arms.map((a, i) => <li key={`${p.check}:arm:${i}`}><span className="sim-missing-id">{a.id}</span> {armWhy(a.why)}</li>)
+                      ? p.arms.map((a, i) => <li key={`${p.check}:arm:${i}`} title={a.id}><b>{a.label ?? a.id}</b>{a.label && p.arms!.filter((b) => b.label === a.label).length > 1 && <span className="muted small"> ({a.id})</span>}{' — '}{armWhy(a.why)}</li>)
                       : [<li key={p.kind === 'scientific' ? `${p.check}:${p.reason}` : `${p.file}:${p.kind}`}>{problemText(p)}</li>])}</ul>
+                    {rest.some((p) => p.kind === 'scientific' && p.arms?.some((a) => materialGap(a.why))) && <p className="muted small">{t('sim.materials_hint')}</p>}
                   </>}
                   <div className="sim-actions sim-ready-actions">
                   {needsSupportedProtocol && <button className="primary" onClick={build} disabled={agentBusy}>{t('sim.prepare_protocol')}</button>}
@@ -405,7 +420,12 @@ export function SimulationPanel(props: Props) {
                 </>)}
                 {studies.length <= 1 && studyTitle && (<><dt>{t('sim.study')}</dt><dd>{studyTitle}</dd></>)}
                 <dt>{t('sim.conditions')}</dt>
-                <dd>{route === 'protocol' ? (runConditions as string[]).join(t('sim.list_sep')) || t('sim.one_group') : plan.conditions.length ? plan.conditions.map((c) => c.label).join(t('sim.list_sep')) : t('sim.one_group')}</dd>
+                <dd>{route === 'protocol'
+                  ? (runConditions as string[]).length
+                    ? <ul className="sim-groups">{shownArms.ids.map((id) => <li key={id} title={id}>{armName({ id, label: armLabel(id) })}</li>)}
+                        {shownArms.more > 0 && <li className="muted">{t('sim.groups_more', { n: shownArms.more })}</li>}</ul>
+                    : t('sim.one_group')
+                  : plan.conditions.length ? plan.conditions.map((c) => c.label).join(t('sim.list_sep')) : t('sim.one_group')}</dd>
                 <dt>{t('sim.participants')}</dt>
                 <dd>
                   <select aria-label={t('sim.participants')} value={perCondition} onChange={(e) => setPerCondition(Number(e.target.value))}>
@@ -431,6 +451,17 @@ export function SimulationPanel(props: Props) {
                 <dt>{t('sim.estimate')}</dt>
                 <dd>{t('sim.estimate_value', { lo: estimate.minutes[0], hi: estimate.minutes[1], cost: costText(estimate.cost) })}</dd>
               </dl>
+              {route === 'protocol' && (blockedArms.length > 0 || blockedMore > 0) && (
+                // What of the study this run leaves out, and why: the researcher sees the whole study, not only what runs.
+                <div className="sim-limits">
+                  <h3>{t('sim.groups_not_run')}</h3>
+                  <ul>
+                    {blockedArms.map((a) => <li key={a.id} title={a.id}><b>{armName(a)}</b>{a.why ? <> — {armWhy(a.why)}</> : null}</li>)}
+                    {blockedMore > 0 && <li className="muted">{t('sim.groups_more', { n: blockedMore })}</li>}
+                  </ul>
+                  {blockedArms.some((a) => materialGap(a.why)) && <p className="muted small">{t('sim.groups_not_run_hint')}</p>}
+                </div>
+              )}
               {(limits.text.length > 0 || limits.decisions.length > 0) && (
                 <div className="sim-limits">
                   <h3>{t('sim.cannot')}</h3>
