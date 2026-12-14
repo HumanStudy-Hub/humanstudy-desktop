@@ -190,17 +190,24 @@ test('review 4 S5 / review 5 S1: only calls the provider did not process are ref
   const call = () => fetch(relay.baseURL + '/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${relay.token}` }, body: JSON.stringify({ model: 'allowed', messages: [{ role: 'user', content: 'hi' }], max_tokens: 100 }) })
   try {
     // A rate limit (429) means not processed: refunded, until the refunds reach the cap (two calls' worth here).
-    assert.equal((await call()).status, 502)
-    assert.equal((await call()).status, 502)
+    assert.equal((await call()).status, 429, 'a rate limit stays retryable for the run client')
+    assert.equal((await call()).status, 429)
     status = 200
     assert.equal((await call()).status, 200, 'two refunds: the cap is intact')
     status = 429
-    assert.equal((await call()).status, 502, 'a third rejection is not refunded: total refunds stay within the cap')
+    assert.equal((await call()).status, 429, 'a third rejection is not refunded: total refunds stay within the cap')
     status = 200
     assert.equal((await call()).status, 402, 'that rejection used the last room')
     const log = await readFile(relayDescriptor(storage, project) + '.usage.jsonl', 'utf8')
     assert.equal(log.split('\n').filter((l) => l.includes('"refunded"')).length, 2)
   } finally { await relay.close() }
+  // A request refused for good keeps its status, so the run client does not resend it; no allowance is final too.
+  const relayF = await startModelRelay({ project, storage: join(temp, 'refund-app-final'), model: 'allowed', upstream: `http://127.0.0.1:${stub.address().port}`, key: 'k', tokenCap: 100000 })
+  const callF = () => fetch(relayF.baseURL + '/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${relayF.token}` }, body: JSON.stringify({ model: 'allowed', messages: [{ role: 'user', content: 'hi' }], max_tokens: 100 }) })
+  try {
+    for (const st of [400, 401, 403]) { status = st; assert.equal((await callF()).status, st) }
+    status = 500; assert.equal((await callF()).status, 502, 'a server error stays retryable')
+  } finally { await relayF.close() }
   // A 502/504 may come after the model ran and billed: never refunded.
   const relay2 = await startModelRelay({ project, storage: join(temp, 'refund-app-2'), model: 'allowed', upstream: `http://127.0.0.1:${stub.address().port}`, key: 'k', tokenCap: 1000 })
   const call2 = () => fetch(relay2.baseURL + '/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${relay2.token}` }, body: JSON.stringify({ model: 'allowed', messages: [{ role: 'user', content: 'hi' }], max_tokens: 100 }) })

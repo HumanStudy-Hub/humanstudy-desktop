@@ -11,6 +11,8 @@ export interface DesktopConfig {
   supabaseKey: string
   defaultModel: string
   models: string[]
+  /** Models the gateway serves in Anthropic's native Messages format (PDFs, pictures, caching). Empty: not offered. */
+  nativeMessages?: string[]
   authOrigin?: string
 }
 
@@ -129,6 +131,7 @@ export function createAccount(deps: AccountDeps) {
         supabaseKey: c.supabaseKey,
         defaultModel: typeof c.defaultModel === 'string' ? c.defaultModel : '',
         models: Array.isArray(c.models) ? c.models.filter((m): m is string => typeof m === 'string') : [],
+        nativeMessages: Array.isArray(c.nativeMessages) ? c.nativeMessages.filter((m): m is string => typeof m === 'string') : [],
         ...(typeof c.authOrigin === 'string' ? { authOrigin: validAuthOrigin(c.authOrigin) } : {}),
       }
       const store = deps.readStore()
@@ -404,7 +407,7 @@ export function createAccount(deps: AccountDeps) {
   }
 
   /** What the kernel needs for hosted access, or null when hosted access is not in use. */
-  function hostedAccess(preferredModel: string): { server: string; key: string; model: string; models: string[] } | null {
+  function hostedAccess(preferredModel: string): { server: string; key: string; model: string; models: string[]; native: string[] } | null {
     const st = status()
     if (st.modelAccess !== 'hosted') return null
     const k = getKey()
@@ -413,7 +416,7 @@ export function createAccount(deps: AccountDeps) {
     const models = c?.models.length ? c.models : [c?.defaultModel || preferredModel]
     const model = models.includes(preferredModel) ? preferredModel : c?.defaultModel || models[0] || preferredModel
     if (!models.includes(model)) models.push(model)
-    return { server, key: k.key, model, models }
+    return { server, key: k.key, model, models, native: (c?.nativeMessages ?? []).filter(m => models.includes(m)) }
   }
 
   // Remaining hosted allowance. Never throws: any failure (offline, 401, 404 before the server

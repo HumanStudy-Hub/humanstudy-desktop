@@ -1401,7 +1401,8 @@ app.whenReady().then(() => {
     }
   }
   ipcMain.handle('kernel:send', async (_e, id: string, text: string, workspace?: WorkspaceContext, action?: unknown) => {
-    if (!webRuntime) return sendToKernel(id, text, workspace, action)
+    // Desktop and cloud both record the dispatch outcome (conversation.submission); the desktop path skipped it
+    // from 0.8.5 on, so no desktop submission reached research data.
     const ref = actionRef(action) ?? {
       id: randomUUID(), via: 'system' as const,
       target: typeof text === 'string' && text.startsWith('[Simulation scope approved]') ? 'simulation.run' : 'composer.send',
