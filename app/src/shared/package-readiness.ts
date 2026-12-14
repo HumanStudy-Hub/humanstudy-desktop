@@ -31,8 +31,11 @@ export type OriginalTextReason = 'download' | 'file' | 'wrong-file' | 'changed-o
  *  researcher knows it, its file format and how many screens wait for it. The app words it in the UI language. */
 export interface OriginalTextNeed { need: OriginalTextReason; title: string; format: string; screens: number }
 
+/** A participant group that protocol.json marks as not runnable, with the reason it gives. */
+export interface BlockedArm { id: string; why: string }
+
 export type PackageProblem =
-  | { file: 'study.json' | 'protocol.json'; kind: 'scientific'; check: string; reason: string; text?: OriginalTextNeed }
+  | { file: 'study.json' | 'protocol.json'; kind: 'scientific'; check: string; reason: string; text?: OriginalTextNeed; arms?: BlockedArm[] }
   | { file: PackageFile; kind: 'missing' }
   | { file: PackageFile; kind: 'invalid-json' }
   | { file: PackageFile; kind: 'unvalidated' | 'wrong-study' | 'stale-program' | 'bindings' }
