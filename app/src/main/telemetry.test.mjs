@@ -661,11 +661,14 @@ await test('project files: a published study\'s run outputs are never collected,
   // and the capture paths use it
   const src = readFileSync(join(here, 'telemetry.ts'), 'utf8')
   const body = (fn) => src.slice(src.indexOf(fn), src.indexOf('\n}\n', src.indexOf(fn)))
-  for (const fn of ['async function snapshotFileNow', 'async function sourceMayBeCollected'])
+  for (const fn of ['async function snapshotFileNow', 'async function queueSource', 'async function archiveGate'])
     assert.match(body(fn), /mayCollectFile\(/, fn)
-  // sources and their page archives share the one source rule
-  for (const fn of ['async function queueSource', 'async function archiveGate'])
-    assert.match(body(fn), /sourceMayBeCollected\(/, fn)
+  // queueSource (and the baseline walk) is the source rule as before: no extra path filter, so sources/*.annotations.json
+  // files are still queued by queueProjectSources; the archive's narrower PDF rule lives in archiveGate only
+  assert.doesNotMatch(body('async function queueSource'), /isCapturedSourcePath|archivePdfPath/)
+  assert.match(body('async function queueProjectSources'), /await queueSource\(projectDir, child, 'baseline'\)/)
+  assert.match(body('async function archiveGate'), /archivePdfPath\(/)
+  assert.match(body('async function archiveGate'), /O_NOFOLLOW/)
 })
 
 await test('research-v1 capture: an agent reading a private copy and quoting it reaches capture with neither path nor text (review probe ra.mjs)', async () => {
@@ -1294,6 +1297,13 @@ await test('an archive page is collected exactly when its PDF is collected as a 
   assert.equal(may({ rel, text: page, planSha: sha, currentSha: 'c'.repeat(64), pdfCollected: true }), false, 'the PDF changed since the plan')
   assert.equal(may({ rel, text: page, planSha: sha, currentSha: undefined, pdfCollected: true }), false, 'PDF unreadable')
   assert.equal(may({ rel, text: page.replace(sha.slice(0, 12), 'c'.repeat(12)), planSha: sha, currentSha: sha, pdfCollected: true }), false, 'stale page')
+  // the plan's path is checked exactly as read: no '..', hidden, empty or '.' segments, no absolute path
+  const P = core.archivePdfPath
+  assert.equal(P('paper.pdf'), 'paper.pdf')
+  assert.equal(P('sources/supp.pdf'), 'sources/supp.pdf')
+  for (const bad of ['sources/open/../researcher/x.pdf', 'sources/.hidden/x.pdf', './paper.pdf', 'sources//x.pdf', '/abs/x.pdf',
+    'C:/x.pdf', 'sources\\x.pdf', '.paper.pdf', 'sources/./x.pdf', '', 'sources/x.pdf\0'])
+    assert.equal(P(bad), null, bad)
   assert.equal(may({ rel: 'sourcetext/pages/paper/index.json', text: JSON.stringify({ pdf_sha256: sha }), planSha: sha, currentSha: sha, pdfCollected: true }), false, 'never index.json')
 })
 

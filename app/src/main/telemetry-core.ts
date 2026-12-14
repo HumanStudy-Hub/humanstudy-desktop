@@ -452,6 +452,16 @@ export const isCapturedSourcePath = (rel: string): boolean => {
   return !r.endsWith('.annotations.json') && (r === 'paper.pdf' || r.startsWith('sources/'))
 }
 
+/** The plan's PDF path as a plain project-relative path, or null: refused when it is absolute (or a drive or UNC
+ *  path), or has an empty ('//'), '.', '..' or hidden ('.'-prefixed) segment: a path equal to its POSIX-normalised
+ *  form, so the path checked is exactly the path read. */
+export function archivePdfPath(p: string): string | null {
+  if (!p || p.includes('\\') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.includes('\0')) return null
+  const parts = p.split('/')
+  if (parts.some((x) => x === '' || x === '.' || x === '..' || x.startsWith('.'))) return null
+  return p
+}
+
 /** A source-archive page (sourcetext/pages/<source>/page-NNN[.second].md) is collected exactly when the PDF it was read
  *  from is itself collected by research capture (`pdfCollected`: the caller applies the existing source rules, as
  *  queueSource does) and the page is bound to that very PDF: the PDF's current sha256 is the plan's, and the page

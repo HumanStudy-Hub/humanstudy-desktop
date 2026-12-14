@@ -2,7 +2,7 @@
 // PostgREST credentials, project ids, IPC, and main-process capture of kernel/session events.
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { artifactPath, isProhibitedEventType, LIMITS, researchUuid, semanticId, SESSION_END_REASONS, type SessionEndReason, type SimulationStage } from '../shared/research-contract'
@@ -19,7 +19,7 @@ import { strToU8, zipSync } from 'fflate'
 import { getAccount } from './account'
 import { getSettings } from './settings'
 import { loadPrivateIndexDir } from './private-index'
-import { accountHash, archivePageMayBeCollected, isCapturedSourcePath, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
+import { accountHash, archivePageMayBeCollected, archivePdfPath, isCapturedSourcePath, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
 import { createReplay, REPLAY_FLUSH_MS, type Replay, type ReplayFile, type ReplayFs } from './replay-core'
 import type { Capture } from './threads-core'
 import type { KernelEvent } from './kernel-types'
@@ -160,21 +160,6 @@ export function noteBuildClaim(dir: string, sessionId: string, ref?: ActionRef):
 /** Private study materials (build skill): supplied by the researcher, or public without an open license. Never
  *  collected, as they are never exported. */
 const isResearcherMaterial = (rel: string): boolean => PRIVATE_MATERIAL.test(rel)
-/** Whether research capture collects this source file (the paper or a file under sources/): never researcher
- *  material, never outside the project or through a link, never a file that quotes private material or, while any is
- *  indexed, one that cannot be checked (mayCollectFile). The one rule for sources and for their page archives. */
-async function sourceMayBeCollected(projectDir: string, rel: string): Promise<boolean> {
-  if (!isCapturedSourcePath(rel) || isResearcherMaterial(rel)) return false
-  const path = join(projectDir, rel)
-  const actual = await realpath(path).catch(() => null), root = await realpath(projectDir).catch(() => null)
-  if (!actual || !root || !actual.startsWith(root + (process.platform === 'win32' ? '\\' : '/'))) return false
-  // a file reached through a link is never collected: what it is (its real path) may be something a download keeps back
-  if (throughLink(actual, root, rel)) return false
-  const ext = extname(path).toLowerCase()
-  // Never a file that quotes private material, nor one that cannot be checked while any is indexed.
-  const text = TEXT_EXTS.has(ext.slice(1)) ? await readFile(path, 'utf8').catch(() => undefined) : undefined
-  return mayCollectFile({ rel, text, bytes: await fileHead(path), published: await publishedProject(projectDir), index: privateIndex, hasPrivate: existsSync(join(projectDir, 'sources', 'private')) })
-}
 async function queueSource(projectDir: string, rel: string, trigger: 'baseline' | 'external' = 'external'): Promise<void> {
   if (isResearcherMaterial(rel)) return
   const projectId = projectIdFor(projectDir)
@@ -182,8 +167,14 @@ async function queueSource(projectDir: string, rel: string, trigger: 'baseline' 
   const path = join(projectDir, rel)
   const created = createdBy.get(resolve(projectDir))
   const imported = importRefs.get(join(resolve(projectDir), rel)) ?? (created && rel.startsWith('sources/') ? created : undefined)
-  if (!await sourceMayBeCollected(projectDir, rel)) return
+  const actual = await realpath(path), root = await realpath(projectDir)
+  if (!actual.startsWith(root + (process.platform === 'win32' ? '\\' : '/'))) return
+  // a file reached through a link is never collected: what it is (its real path) may be something a download keeps back
+  if (throughLink(actual, root, rel)) return
   const ext = extname(path).toLowerCase()
+  // Never a file that quotes private material, nor one that cannot be checked while any is indexed.
+  const text = TEXT_EXTS.has(ext.slice(1)) ? await readFile(path, 'utf8').catch(() => undefined) : undefined
+  if (!mayCollectFile({ rel, text, bytes: await fileHead(path), published: await publishedProject(projectDir), index: privateIndex, hasPrivate: existsSync(join(projectDir, 'sources', 'private')) })) return
   const mime = ext === '.pdf' ? 'application/pdf' : ext === '.zip' ? 'application/zip' : ext === '.json' ? 'application/json' : 'application/octet-stream'
   const link = imported && Date.now() - imported.at <= IMPORT_LINK_MS ? researchAgent.sourceLink(imported.ref) : researchAgent.sourceLink(undefined, trigger)
   await sourceCollector().queueSource(path, projectId, mime, link)
@@ -651,7 +642,7 @@ export function noteFsChange(projectDir: string, rel: string): void {
   const r = rel.split('\\').join('/')
   const isProgram = r === 'program.json'
   const isAnnotation = r.endsWith('.annotations.json')
-  const isSource = isCapturedSourcePath(r)
+  const isSource = !isAnnotation && (r === 'paper.pdf' || r.startsWith('sources/'))
   const isArchive = SOURCE_ARCHIVE.test(r)
   if (!isProgram && r !== 'protocol.json' && r !== 'study.json' && !isSource && !isAnnotation && !isArchive && !WATCHED_DIRS.test(r)) return
   if (r.includes('/.') || isSaveTemp(r) || STUDY_PACKAGE.test(r)) return
@@ -718,16 +709,34 @@ async function snapshotArchive(projectDir: string, rel: string): Promise<void> {
   return snapshotFile(projectDir, rel, (read) => archiveGate(projectDir, rel, read))
 }
 
-/** Whether a source-archive page may be collected now: exactly when the PDF its plan.json names is itself collected
- *  as a source (sourceMayBeCollected) and the page is bound to that PDF as it is now (archivePageMayBeCollected). */
+/** Whether a source-archive page may be collected now: exactly when the PDF its plan.json names would itself be
+ *  collected by queueSource's rule (a captured source path, no researcher material, inside the project, no link,
+ *  mayCollectFile incl. published studies and the private index) and the page is bound to that PDF as it is now
+ *  (archivePageMayBeCollected). The plan's path is normalised first (archivePdfPath: refused if it is not already a
+ *  plain project-relative path); the PDF is opened once without following a link, and its eligibility and hash are
+ *  taken from that open file. */
 async function archiveGate(projectDir: string, rel: string, text: string): Promise<boolean> {
   const folder = rel.slice(0, rel.lastIndexOf('/'))
   const plan = await readFile(join(projectDir, folder, 'plan.json'), 'utf8').then(t => JSON.parse(t) as { pdf?: unknown; pdf_sha256?: unknown }).catch(() => null)
   // No readable plan: the archive's origin is unknown, so it is not collected.
   if (!plan || typeof plan.pdf !== 'string' || typeof plan.pdf_sha256 !== 'string') return false
-  const pdfRel = plan.pdf
-  const pdfCollected = await sourceMayBeCollected(projectDir, pdfRel)
-  const currentSha = pdfCollected ? await readFile(join(projectDir, pdfRel)).then(b => createHash('sha256').update(b).digest('hex')).catch(() => undefined) : undefined
+  const pdfRel = archivePdfPath(plan.pdf)
+  if (!pdfRel || !isCapturedSourcePath(pdfRel) || isResearcherMaterial(pdfRel)) return false
+  const path = join(projectDir, pdfRel)
+  const actual = await realpath(path).catch(() => null), root = await realpath(projectDir).catch(() => null)
+  if (!actual || !root || !actual.startsWith(root + (process.platform === 'win32' ? '\\' : '/')) || throughLink(actual, root, pdfRel)) return false
+  const fh = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)).catch(() => null)
+  if (!fh) return false
+  let bytes: Buffer
+  try {
+    if (!(await fh.stat()).isFile()) return false
+    bytes = await fh.readFile()
+  } catch { return false } finally { await fh.close().catch(() => undefined) }
+  const ext = extname(pdfRel).toLowerCase().slice(1)
+  const pdfText = TEXT_EXTS.has(ext) ? bytes.toString('utf8') : undefined
+  const pdfCollected = mayCollectFile({ rel: pdfRel, text: pdfText, bytes: bytes.subarray(0, 16), published: await publishedProject(projectDir),
+    index: privateIndex, hasPrivate: existsSync(join(projectDir, 'sources', 'private')) })
+  const currentSha = createHash('sha256').update(bytes).digest('hex')
   return archivePageMayBeCollected({ rel, text, planSha: plan.pdf_sha256, currentSha, pdfCollected })
 }
 
