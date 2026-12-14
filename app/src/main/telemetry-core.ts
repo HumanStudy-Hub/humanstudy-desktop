@@ -911,8 +911,36 @@ export function createTelemetry(deps: TelemetryDeps) {
 
 export type Telemetry = ReturnType<typeof createTelemetry>
 
-/** "Download my data": the projects whose conversations go into this account's export — only those the account opened
- *  in this run (recorded on open, never on a lookup); a project with no recorded opener is excluded. */
-export function exportableProjects(ids: Map<string, string>, openers: Map<string, Set<string>>, acct: string): [string, string][] {
-  return [...ids].filter(([id]) => openers.get(id)?.has(acct) === true)
+/**
+ * "Download my data" ownership. Threat model (owner decision, review of #213): the app's own renderer is trusted code;
+ * only study artifacts/iframes are untrusted. The goal is that in normal use no account sees another account's data on
+ * a shared computer or after switching accounts (the cloud app is one sandbox per user). So a project's conversations
+ * go into an account's export only if that account explicitly opened or created the project in this run, bound to the
+ * account signed in at that moment; lookups and background refreshes register nothing.
+ */
+export function createProjectOwnership(deps: {
+  /** Hash of the signed-in account, or null. */
+  signedIn(): string | null
+  /** Research consent (registering may add the research id to the project). */
+  consented(): boolean
+  /** The project's research id (may add it), or null when the folder is not a HumanStudy project. */
+  projectId(dir: string): string | null
+}) {
+  const openers = new Map<string, Set<string>>()
+  return {
+    /** The explicit open or create flow only. */
+    opened(dir: string): void {
+      if (!deps.consented()) return
+      const who = deps.signedIn()
+      const id = who ? deps.projectId(dir) : null
+      if (!who || !id) return
+      const set = openers.get(id) ?? new Set<string>()
+      set.add(who)
+      openers.set(id, set)
+    },
+    /** The [id, dir] pairs whose conversations go into `acct`'s export. */
+    exportable(ids: Map<string, string>, acct: string): [string, string][] {
+      return [...ids].filter(([id]) => openers.get(id)?.has(acct) === true)
+    },
+  }
 }

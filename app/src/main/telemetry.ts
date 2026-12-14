@@ -19,7 +19,7 @@ import { strToU8, zipSync } from 'fflate'
 import { getAccount } from './account'
 import { getSettings } from './settings'
 import { loadPrivateIndexDir } from './private-index'
-import { accountHash, exportableProjects, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
+import { accountHash, createProjectOwnership, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
 import { createReplay, REPLAY_FLUSH_MS, type Replay, type ReplayFile, type ReplayFs } from './replay-core'
 import type { Capture } from './threads-core'
 import type { KernelEvent } from './kernel-types'
@@ -204,19 +204,16 @@ async function queueProjectSources(projectDir: string): Promise<void> {
 
 // ---- project ids ----------------------------------------------------------------------
 const projectIds = new Map<string, string>() // id -> absolute dir
-/** id -> the accounts (hashes) that explicitly opened (telemetry:projectId from the open flow) or created the project in
- *  this run, bound to the account signed in at that moment; never from a lookup or a background refresh. "Download my
- *  data" exports a project's conversations only to an account that opened it. */
-const projectAccounts = new Map<string, Set<string>>()
+// Ownership for "Download my data" (threat model in telemetry-core.ts createProjectOwnership): registered only by the
+// explicit open (telemetry:projectId) and create flows, bound to the account signed in then; never by projectIdFor
+// lookups or project:read refreshes.
+const ownership = createProjectOwnership({
+  signedIn: () => signedInHash(),
+  consented: () => getTelemetry().status().usage,
+  projectId: (dir) => projectIdFor(dir),
+})
 function noteProjectOwner(projectDir: string): void {
-  // projectIdFor may add the research id to project.json: only with research consent (never touched otherwise).
-  if (!getTelemetry().status().usage) return
-  const who = signedInHash()
-  const id = who ? projectIdFor(projectDir) : null
-  if (!who || !id) return
-  const set = projectAccounts.get(id) ?? new Set<string>()
-  set.add(who)
-  projectAccounts.set(id, set)
+  ownership.opened(projectDir)
 }
 const signedInHash = (): string | null => {
   try {
@@ -802,7 +799,7 @@ export async function exportMyData(parent?: BrowserWindow | null): Promise<strin
   })
   files['events-unsent.json'] = strToU8(JSON.stringify(pending, null, 1))
   // Threads of the projects opened in this app run (conversation events carry the rest).
-  for (const [id, root] of exportableProjects(projectIds, projectAccounts, currentAcct)) {
+  for (const [id, root] of ownership.exportable(projectIds, currentAcct)) {
     const tdir = join(root, '.humanstudy', 'threads')
     let names: string[] = []
     try {

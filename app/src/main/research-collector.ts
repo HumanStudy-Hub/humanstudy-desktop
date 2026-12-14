@@ -7,6 +7,9 @@ import { basename, join } from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { CONTRACT_VERSION, CONTENT_BUCKET, EVENTS, LIMITS, MANIFEST_FORMAT, researchUuid, scrubResearchString, scrubResearchValue, validateResearchEvent, type ResearchEvent, type ResearchContentRow, type ContentRef } from '../shared/research-contract'
 
+/** The signed-in account changed during an upload: it stops without sending or reporting an error. */
+class AccountSwitched extends Error { constructor() { super('The signed-in account changed; nothing was sent.') } }
+
 export const SOURCE_CONSENT_VERSION = 3
 export interface ResearchAuth { supabaseUrl: string; supabaseKey: string; accessToken: string; userId: string }
 interface Options {
@@ -54,7 +57,7 @@ export function createResearchCollector(options: Options) {
   const checkpoints = new Map<string, { id: string; seq: number }>()
   const run = <T>(fn: () => Promise<T>): Promise<T> => {
     const owner = ownerNow()
-    const next = chain.then(fn); chain = next.catch(e => { setError(e instanceof Error ? e.message : 'Research capture needs retry.', owner) }); return next
+    const next = chain.then(fn); chain = next.catch(e => { if (!(e instanceof AccountSwitched)) setError(e instanceof Error ? e.message : 'Research capture needs retry.', owner) }); return next
   }
   async function identity(requireAgreement = true): Promise<ResearchAuth | null> {
     if (requireAgreement && !options.allowed()) return null
@@ -278,6 +281,9 @@ export function createResearchCollector(options: Options) {
   }
   async function deliveryRequest(auth: ResearchAuth, path: string, init: RequestInit = {}) {
     ensureDelivery()
+    // Immediately before every write (consents, events, content): the signed-in account must still be the one whose
+    // credentials these are. If another account signed in meanwhile, nothing is sent and nothing is attributed.
+    if (init.method && init.method !== 'GET' && options.ownerId && ownerNow() !== auth.userId) throw new AccountSwitched()
     const response = await request(auth, path, { ...init, signal: options.deliverySignal })
     ensureDelivery()
     return response
@@ -400,7 +406,7 @@ export function createResearchCollector(options: Options) {
           }
       })
       setError(rejection, flushOwner)
-    })().catch(e => { setError(e instanceof Error ? e.message : 'Research upload failed.', flushOwner) }).finally(() => { flushing = null })
+    })().catch(e => { if (!(e instanceof AccountSwitched)) setError(e instanceof Error ? e.message : 'Research upload failed.', flushOwner) }).finally(() => { flushing = null })
     return flushing
   }
   async function pending(): Promise<number> {

@@ -28,7 +28,7 @@ const agentMod = await import(pathToFileURL(join(out, 'research-agent.js')).href
 rmSync(out, { recursive: true, force: true })
 const { createReplay, DISK_CAP } = replayMod
 const { programDiff } = core
-const { exportableProjects } = core
+const { createProjectOwnership } = core
 const { createTelemetry, sanitizeEvent, CONSENT_VERSION, FLUSH_AT, QUEUE_CAP, MAX_BATCH, FLUSH_INTERVAL_MS, MAX_DURATION_MS } = core
 
 const SB = 'https://sb.test'
@@ -540,12 +540,24 @@ await test('upload errors belong to the account the upload ran for, even if anot
   assert.ok(t.status().lastError, 'the account the upload ran for sees its error')
 })
 
-await test('"Download my data" includes only projects the account opened', () => {
-  const ids = new Map([['p1', '/a'], ['p2', '/b'], ['p3', '/c']])
-  const openers = new Map([['p1', new Set(['A'])], ['p2', new Set(['B'])], ['p3', new Set()]])
-  assert.deepEqual(exportableProjects(ids, openers, 'A'), [['p1', '/a']])
-  assert.deepEqual(exportableProjects(ids, openers, 'B'), [['p2', '/b']])
-  assert.deepEqual(exportableProjects(ids, openers, 'C'), [])
+await test('"Download my data": an account exports only projects it explicitly opened; lookups and refreshes register nothing', async () => {
+  let who = 'A', consented = true
+  const looked = []
+  const ids = new Map([['pa', '/projects/a'], ['pb', '/projects/b']])
+  const own = createProjectOwnership({ signedIn: () => who, consented: () => consented, projectId: (dir) => { looked.push(dir); return dir === '/projects/a' ? 'pa' : 'pb' } })
+  own.opened('/projects/a')                      // A opens project a
+  assert.deepEqual(own.exportable(ids, 'A'), [['pa', '/projects/a']])
+  who = 'B'                                      // switch to B: a background refresh or lookup registers nothing
+  assert.deepEqual(own.exportable(ids, 'B'), [], 'B does not get A\'s project')
+  own.opened('/projects/b')                      // B opens project b
+  assert.deepEqual(own.exportable(ids, 'B'), [['pb', '/projects/b']])
+  assert.deepEqual(own.exportable(ids, 'A'), [['pa', '/projects/a']], 'A still only a')
+  consented = false; who = 'C'
+  own.opened('/projects/a')                      // without research consent nothing registers (no id is written)
+  assert.deepEqual(own.exportable(ids, 'C'), [])
+  who = null; consented = true
+  own.opened('/projects/a')                      // signed out: nothing
+  assert.equal(looked.length, 2, 'the project id is only looked up for a registering open')
 })
 
 await test('replay upload: storage object then row, local file deleted only after both succeed', async () => {
