@@ -3,7 +3,7 @@
 import { readdir, readFile, realpath, lstat, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
-import { packageReadiness, type OriginalTextNeed, type PackageReadiness, type PackageFile, type ScientificReport } from '../shared/package-readiness'
+import { packageReadiness, type BlockedArm, type OriginalTextNeed, type PackageReadiness, type PackageFile, type ScientificReport } from '../shared/package-readiness'
 import { parseScientificReport } from './scientific-readiness'
 import { saveProjectText } from './program-save'
 import { formatTokens, MAX_PER_CONDITION, MAX_RUN_TOKENS, protocolRunLimits, type ProtocolBudget, type RunLimits } from '../shared/run-limits'
@@ -23,7 +23,7 @@ export async function communityRunNotice(projectDir: string): Promise<string | u
   }
 }
 
-export interface ScientificProblem { check: string; reason: string; text?: OriginalTextNeed; retry?: boolean }
+export interface ScientificProblem { check: string; reason: string; text?: OriginalTextNeed; retry?: boolean; arms?: BlockedArm[] }
 type ScientificCheck = (project: string, slug: string) => Promise<ScientificReport | ScientificProblem[]>
 const NOT_CONFIGURED: ScientificProblem = { check: 'runtime', reason: 'The build checks are not available yet, so the package cannot be confirmed.' }
 const PENDING: ScientificProblem = { check: 'unchecked', reason: 'Check the current study files before running.' }
@@ -264,12 +264,14 @@ async function protocolRouteReadiness(projectDir: string, execute = true): Promi
   let problems = [...await originalTextProblemsOf(projectDir, Date.now, execute), ...await protocolProblems(projectDir, execute)]
   if (!(await protocolArms(projectDir)).length) {
     let why = 'The original materials are not complete enough to run any participant group.'
+    let blocked: BlockedArm[] = []
     try {
       const arms = JSON.parse(await readFile(join(projectDir, 'protocol.json'), 'utf8')).arms
-      const reasons = (Array.isArray(arms) ? arms : []).filter(a => a?.runnable === false).map(a => typeof a.why === 'string' ? `${a.id}: ${a.why}` : '').filter(Boolean)
-      if (reasons.length) why = reasons.join('\n')
+      blocked = (Array.isArray(arms) ? arms : []).filter(a => a?.runnable === false && typeof a.why === 'string' && a.why.trim())
+        .map(a => ({ id: String(a.id ?? ''), why: a.why as string }))
+      if (blocked.length) why = blocked.map(a => `${a.id}: ${a.why}`).join('\n')
     } catch { /* the protocol checker reports invalid files */ }
-    problems.unshift({ check: 'materials', reason: why })
+    problems.unshift({ check: 'materials', reason: why, ...(blocked.length ? { arms: blocked } : {}) })
   }
   let budget: ProtocolBudget | undefined
   // A run is sized from what it will send the model (review 2, M3): no measured budget, no protocol run.
@@ -279,7 +281,7 @@ async function protocolRouteReadiness(projectDir: string, execute = true): Promi
     else budget = b
   }
   return { exists: true, ready: !problems.length, slug: null, runNotice: await communityRunNotice(projectDir), budget,
-    problems: problems.map((p) => ({ file: 'protocol.json' as const, kind: 'scientific' as const, check: p.check, reason: p.reason, ...(p.text ? { text: p.text } : {}) })) }
+    problems: problems.map((p) => ({ file: 'protocol.json' as const, kind: 'scientific' as const, check: p.check, reason: p.reason, ...(p.text ? { text: p.text } : {}), ...(p.arms ? { arms: p.arms } : {}) })) }
 }
 
 async function packageRouteReadiness(projectDir: string, studyId?: string, execute = true): Promise<PackageReadiness> {
