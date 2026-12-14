@@ -1285,6 +1285,12 @@ await test('a source archive is collected only when its plan names a resolved pr
   assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/supplement.pdf', license: 'unknown' }] } }), false)
   assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/supplement.pdf', license: 'CC-BY-4.0' }] } }), true)
   assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/other.pdf', license: 'CC-BY-4.0' }] } }), false)
+  // the last record for a path wins (check_materials.py's dict), and granting compares the path as on disk
+  const S = 'sources/supplement.pdf'
+  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: S, license: 'MIT' }, { path: S, license: 'unknown' }] } }), false, 'MIT then unknown')
+  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: S, license: 'unknown' }, { path: './sources//supplement.pdf', license: 'MIT' }] } }), true, 'unknown then MIT (normpath)')
+  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: 'Sources/Supplement.pdf', license: 'MIT' }] } }), false, 'another case does not grant')
+  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: 'Sources/Supplement.pdf', private: true }, { path: S, license: 'MIT' }] } }), false, 'another case still refuses')
   assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', license: 'unknown' }] } }), true, 'the paper outside sources/, as check_materials does')
   // plan path strings that are not plain project-relative paths
   for (const rel of ['/Users/me/paper.pdf', 'C:/Users/me/paper.pdf', 'C:\\Users\\me\\paper.pdf', '//server/share/p.pdf', '../outside.pdf', 'a/../../b.pdf', ''])
@@ -1315,7 +1321,7 @@ await test('a source archive is collected only when its plan names a resolved pr
 await test('a source-archive file is collected only when it belongs to the plan\'s PDF', () => {
   const { archiveFileMatches: m } = core
   const sha = 'b'.repeat(64), other = 'c'.repeat(64)
-  const page = (h) => `# Page 2 · paper\npdf-sha256: ${h}\nread: image\n\n## Story A [image-read verbatim]\npdf-sha256: ${'f'.repeat(12)}\n`
+  const page = (h) => `# Page 2 · paper\npdf-sha256: ${h}\nread: image\n\n## Story A [image-read verbatim]\nWording.\n`
   assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)), sha), true)
   assert.equal(m('sourcetext/pages/paper/page-002.second.md', page(sha.slice(0, 12)), sha), true)
   assert.equal(m('sourcetext/pages/paper/page-002.md', page(other.slice(0, 12)), sha), false, 'stale page of another PDF')
@@ -1331,6 +1337,10 @@ await test('a source-archive file is collected only when it belongs to the plan\
   assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\npdf-sha256: \ufeff${sha.slice(0, 12)}\n`, sha), false, 'BOM')
   assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\nstray words\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'other text in the header')
   assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\u2028pdf-sha256: ${other.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'U+2028 line end')
+  // the whole file: a second page (another PDF's hash and text) after a section, or a pdf-sha256 line in a section
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `\n# Page 3 · paper\npdf-sha256: ${other.slice(0, 12)}\n\n## T [image-read]\nprivate\n`, sha), false, 'second page')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `pdf-sha256: ${other.slice(0, 12)}\n`, sha), false, 'second tag in a section')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `#\u00a0Heading\n`, sha), false, 'level-1 heading after NBSP')
   assert.equal(m('sourcetext/pages/paper/index.json', JSON.stringify({ pdf_sha256: other }), sha), false)
   assert.equal(m('sourcetext/pages/paper/index.json', '{broken', sha), false)
   assert.equal(m('sourcetext/pages/paper/notes.md', '', sha), false)

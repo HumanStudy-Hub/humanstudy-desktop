@@ -445,6 +445,21 @@ export const mayCaptureProgram = (o: { actual: string; root: string; published: 
  *  - `sha256`: the PDF's content hash.
  *  Never an archive of private material (by either path), a study file, or a file SOURCE.json marks private or
  *  researcher-supplied (by path or by content hash). */
+/** check_materials.py norm_rel: '\\' to '/', posixpath.normpath, leading '/' removed, '.' to ''. */
+function normRel(rel: string): string {
+  const p = rel.split('\\').join('/')
+  if (!p) return ''
+  const abs = p.startsWith('/')
+  const out: string[] = []
+  for (const part of p.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') { if (out.length && out[out.length - 1] !== '..') out.pop(); else if (!abs) out.push('..'); continue }
+    out.push(part)
+  }
+  const n = out.join('/')
+  return n === '.' ? '' : n
+}
+
 /** check_materials.py OPEN_LICENSE. */
 const OPEN_LICENCE = /^(?:CC-BY(?:-(?:NC|ND|SA))*(?:-[1-4]\.0)?|CC0-1\.0|CC0|PDDL-1\.0|ODC-By-1\.0|ODbL-1\.0|MIT|Apache-2\.0|BSD-[23]-Clause|GPL-[23]\.0(?:-only|-or-later)?|LGPL-[23]\.[01](?:-only|-or-later)?|MPL-2\.0|Unlicense|public-domain)$/i
 
@@ -467,7 +482,10 @@ export function archiveMayBeCollected(o: { rel: string; resolved: string | null;
     return parts.includes('..') ? null : parts.join('/')
   }
   const mine = new Set([key(rel), key(real)])
-  let openLicence = false
+  // Granting mirrors check_materials.py unlicensed_files exactly: its record for the file's own path (norm_rel: POSIX
+  // normpath, case as on disk; the LAST record for a path wins) must carry an open licence. Refusing is broader:
+  // any record matching case-insensitively or by hash that is private or researcher-supplied.
+  let last: { license?: unknown } | undefined
   for (const f of (files as unknown[] | undefined) ?? []) {
     if (!f || typeof f !== 'object') continue
     const e = f as { path?: unknown; sha256?: unknown; private?: unknown; license?: unknown }
@@ -476,10 +494,10 @@ export function archiveMayBeCollected(o: { rel: string; resolved: string | null;
       || (typeof e.sha256 === 'string' && o.sha256 !== undefined && e.sha256.toLowerCase() === o.sha256)
     const licence = typeof e.license === 'string' ? e.license.trim().toLowerCase() : ''
     if (same && (e.private === true || licence === 'researcher-supplied')) return false
-    if (k !== null && k !== undefined && mine.has(k) && OPEN_LICENCE.test(typeof e.license === 'string' ? e.license : '')) openLicence = true
+    if (typeof e.path === 'string' && normRel(e.path) === real) last = e
   }
   const inSources = [...mine].some((p) => p !== null && p.startsWith('sources/') && !p.startsWith('sources/open/') && p !== 'sources/source.json')
-  if (inSources && !openLicence) return false
+  if (inSources && !(last && typeof last.license === 'string' && OPEN_LICENCE.test(last.license))) return false
   return true
 }
 
@@ -498,12 +516,18 @@ const PY_FIELD = new RegExp(`^([a-z0-9-]+):${PY_SPACE}*([^${PY_WS}].*?)${PY_SPAC
  *  error (no title line, a level-1 heading, a field given twice, other text before the first section). */
 export function pageHeaderFields(text: string): Map<string, string> | null {
   const lines = text.split(PY_LINES)
-  if (!/^#\s+Page\s+\d+\s*·\s*\S+\s*$/u.test(lines[0] ?? '')) return null
+  if (!new RegExp(`^#${PY_SPACE}+Page${PY_SPACE}+\\d+${PY_SPACE}*·${PY_SPACE}*[^${PY_WS}]+${PY_SPACE}*$`, 'u').test(lines[0] ?? '')) return null
   const fields = new Map<string, string>()
+  let header = true
+  let shaTags = 0
   for (const line of lines.slice(1)) {
-    if (line.startsWith('## ')) break
-    if (/^#\s/u.test(line)) return null
+    // The whole file, as Python checks it: one page per file (no second title or level-1 heading anywhere), and
+    // stricter than Python, a pdf-sha256 field line anywhere counts (one in all, in the header).
+    if (new RegExp(`^#${PY_SPACE}`, 'u').test(line)) return null
     const m = PY_FIELD.exec(line)
+    if (m && m[1] === 'pdf-sha256' && ++shaTags > 1) return null
+    if (line.startsWith('## ')) { header = false; continue }
+    if (!header) continue
     if (m) {
       if (fields.has(m[1])) return null
       fields.set(m[1], m[2])
