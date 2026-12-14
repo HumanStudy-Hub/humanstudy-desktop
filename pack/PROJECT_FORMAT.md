@@ -30,12 +30,17 @@ shows the whole folder as the **Program** explorer and a current protocol-bound 
                             variant) is current. Not the package's study.json
   sourcetext/               the text of each source the protocol quotes, for the verbatim check: <name>.txt (text
                             layer), <name>#second[-k].txt and <name>#third[-k].txt (blind readings of images).
-                            Never overwritten; a new reading gets the next free name.
+                            Never overwritten; a new reading gets the next free name. Exception: <name>#second-9.txt
+                            is the page archive's export (source_pages.py check rewrites or removes it on every run):
+                            the confirmed second readings of fully confirmed pages, never edited by hand.
                             pages/<source>/: the page archive (build/source_pages.py): plan.json, page-NNN.md per page
                             read from its image (text, tables, figure descriptions, each section tagged by origin),
                             page-NNN.second.md independent second readings, index.json. A research record, not a
                             --source-text file. Kept in the study file and the cloud copy (the researcher's own);
-                            never published to the community (every export route refuses sourcetext/pages/)
+                            never published to the community (every export route refuses sourcetext/pages/).
+                            Its page files and second readings are also research content when the researcher agreed
+                            to research data, exactly when the PDF they were read from is itself collected as a source
+                            and they carry that PDF's current pdf-sha256
   review/                   checks-<date>.json (hsenv.checks reports), fidelity-review-<n>.md, resolutions-<n>.md:
                             the review trail of protocol.json. Never participant data
   runs/<stamp>/             one engine run of protocol.json: run settings, sessions.jsonl, effects/evaluation,

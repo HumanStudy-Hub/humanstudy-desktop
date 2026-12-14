@@ -69,6 +69,31 @@ test('source texts inside the project are passed to the verbatim check; links ou
   assert.match(args[1], /^survey=.*sourcetext[/\\]survey\.txt$/)
 })
 
+test('a page-archive export reaches the verbatim check only while its plan and PDF still match it', async () => {
+  const dir = fixture()
+  const pdf = Buffer.from('%PDF-1.4 fixture')
+  const sha = createHash('sha256').update(pdf).digest('hex')
+  writeFileSync(join(dir, 'paper.pdf'), pdf)
+  mkdirSync(join(dir, 'sourcetext/pages/paper'), { recursive: true })
+  writeFileSync(join(dir, 'sourcetext/pages/paper/plan.json'), JSON.stringify({ source: 'paper', pdf: 'paper.pdf', pdf_sha256: sha, pages: [] }))
+  const exp = join(dir, 'sourcetext/paper#second-9.txt')
+  const mark = (s) => `format v3 · archive export\n# hs-archive-export v1 source=paper pdf=${s}\np2 | S | text | x\n`
+  const names = async () => (await R.sourceTextArgs(dir)).filter((_, i) => i % 2 === 1).map((a) => a.split('=')[0])
+  writeFileSync(exp, mark(sha))
+  assert.ok((await names()).includes('paper#second-9'), 'current export')
+  writeFileSync(join(dir, 'paper.pdf'), Buffer.from('%PDF-1.4 another'))
+  assert.ok(!(await names()).includes('paper#second-9'), 'the PDF changed')
+  writeFileSync(join(dir, 'paper.pdf'), pdf)
+  writeFileSync(exp, mark('0'.repeat(64)))
+  assert.ok(!(await names()).includes('paper#second-9'), 'the plan is of another PDF')
+  writeFileSync(exp, mark(sha).replace('source=paper', 'source=other'))
+  assert.ok(!(await names()).includes('paper#second-9'), "the marker's source must be the file's")
+  writeFileSync(exp, 'format v3\n# hs-archive-export broken\n')
+  assert.ok(!(await names()).includes('paper#second-9'), 'a malformed mark fails closed')
+  writeFileSync(exp, 'format v3\np2 | S | text | a reader\'s own reading\n')
+  assert.ok((await names()).includes('paper#second-9'), "an unmarked reader's file is unaffected")
+})
+
 test('the bundled engine passes a sound protocol and blocks a broken one, confined and without keys', { skip: !python }, async () => {
   process.env.OPENROUTER_API_KEY = 'must-not-reach-the-engine'
   try {

@@ -440,6 +440,85 @@ export const throughLink = (actual: string, root: string, rel: string): boolean 
 export const mayCaptureProgram = (o: { actual: string; root: string; published: boolean; head?: Uint8Array }): boolean =>
   !throughLink(o.actual, o.root, 'program.json') && !(o.published && canCarryRestored('program.json', o.head))
 
+/** Whether a source archive (sourcetext/pages/<source>/) may be collected, given the PDF its plan.json names. The
+ *  caller resolves that PDF first; everything uncertain fails closed (not collected):
+ *  - `rel`: the plan's path, which must be a plain project-relative path (no absolute or drive path, no '..');
+ *  - `resolved`: the PDF's real path relative to the real project folder, or null when it does not resolve inside
+ *    the project, is not a regular file, or is reached through a link;
+ *  - `sources`: sources/SOURCE.json as parsed, undefined when the project has none, 'invalid' when unreadable;
+ *  - `sha256`: the PDF's content hash.
+ *  Never an archive of private material (by either path), a study file, or a file SOURCE.json marks private or
+ *  researcher-supplied (by path or by content hash). */
+/** The project files research capture collects as sources (the same rule as noteFsChange): the paper and anything
+ *  under sources/, never an annotation file. */
+export const isCapturedSourcePath = (rel: string): boolean => {
+  const r = rel.split('\\').join('/')
+  return !r.endsWith('.annotations.json') && (r === 'paper.pdf' || r.startsWith('sources/'))
+}
+
+/** The plan's PDF path as a plain project-relative path, or null: refused when it is absolute (or a drive or UNC
+ *  path), or has an empty ('//'), '.', '..' or hidden ('.'-prefixed) segment: a path equal to its POSIX-normalised
+ *  form, so the path checked is exactly the path read. */
+export function archivePdfPath(p: string): string | null {
+  if (!p || p.includes('\\') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.includes('\0')) return null
+  const parts = p.split('/')
+  if (parts.some((x) => x === '' || x === '.' || x === '..' || x.startsWith('.'))) return null
+  return p
+}
+
+/** A source-archive page (sourcetext/pages/<source>/page-NNN[.second].md) is collected exactly when the PDF it was read
+ *  from is itself collected by research capture (`pdfCollected`: the caller applies the existing source rules, as
+ *  queueSource does) and the page is bound to that very PDF: the PDF's current sha256 is the plan's, and the page
+ *  carries it (archiveFileMatches). Licences are a publishing concern, not research capture's. */
+export function archivePageMayBeCollected(o: { rel: string; text: string; planSha: string; currentSha?: string; pdfCollected: boolean }): boolean {
+  return o.pdfCollected && o.currentSha !== undefined && o.currentSha === o.planSha && archiveFileMatches(o.rel, o.text, o.planSha)
+}
+
+/** Whether one file of a source archive belongs to the plan's PDF (sha256 `planSha`): a page file or second reading
+ *  must carry exactly one `pdf-sha256: <first 12 of planSha>` in its header (a stale page, read from another PDF,
+ *  never does). Anything else fails closed. */
+// source_pages.py parse_page: str.splitlines() line ends, FIELD_RE '^([a-z0-9-]+):\s*(\S.*?)\s*$' (Unicode \s), header
+// = the lines after line 1 up to the first '## ' line; a field given twice, or any other text there, is an error.
+const PY_LINES = /\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]/
+// Python's str.isspace() set (re \s for str patterns): unlike JavaScript's \s it has \x1c-\x1f and \x85, not \ufeff.
+const PY_WS = '\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000'
+const PY_SPACE = `[${PY_WS}]`
+const PY_FIELD = new RegExp(`^([a-z0-9-]+):${PY_SPACE}*([^${PY_WS}].*?)${PY_SPACE}*$`, 'u')
+
+/** A page file's header fields read exactly as source_pages.py reads them, or null when Python would report a header
+ *  error (no title line, a level-1 heading, a field given twice, other text before the first section). */
+export function pageHeaderFields(text: string): Map<string, string> | null {
+  const lines = text.split(PY_LINES)
+  if (!new RegExp(`^#${PY_SPACE}+Page${PY_SPACE}+\\d+${PY_SPACE}*·${PY_SPACE}*[^${PY_WS}]+${PY_SPACE}*$`, 'u').test(lines[0] ?? '')) return null
+  const fields = new Map<string, string>()
+  let header = true
+  let shaTags = 0
+  for (const line of lines.slice(1)) {
+    // The whole file, as Python checks it: one page per file (no second title or level-1 heading anywhere), and
+    // stricter than Python, a pdf-sha256 field line anywhere counts (one in all, in the header).
+    if (new RegExp(`^#${PY_SPACE}`, 'u').test(line)) return null
+    const m = PY_FIELD.exec(line)
+    if (m && m[1] === 'pdf-sha256' && ++shaTags > 1) return null
+    if (line.startsWith('## ')) { header = false; continue }
+    if (!header) continue
+    if (m) {
+      if (fields.has(m[1])) return null
+      fields.set(m[1], m[2])
+    } else if (line.replace(new RegExp(PY_SPACE, 'gu'), '') !== '') return null
+  }
+  return fields
+}
+
+export function archiveFileMatches(rel: string, text: string, planSha: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(planSha)) return false
+  const name = rel.split('/').pop() ?? ''
+  // Only page files and second readings: plan.json and index.json are rebuilt summaries that can name sections and
+  // pages of an earlier PDF, so they are never collected.
+  if (!/^page-\d{3,}(?:\.second)?\.md$/.test(name)) return false
+  const fields = pageHeaderFields(text)
+  return fields !== null && fields.get('pdf-sha256') === planSha.slice(0, 12)
+}
+
 /** Whether research capture may collect a project file. Never: run outputs (artifacts/simulations/, runs/) of a
  *  published study (its AI participants' replies can quote the restored wording); a text file that quotes private
  *  material; and, while any private material is indexed, a file that cannot be read as text (it cannot be checked). */

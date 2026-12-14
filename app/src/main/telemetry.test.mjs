@@ -768,10 +768,15 @@ await test('project files: a published study\'s run outputs are never collected,
   assert.equal(mayCollectFile({ rel: 'artifacts/simulations/x/records.jsonl', text: undefined, published: false, index: EMPTY_INDEX }), true)
   // and the capture paths use it
   const src = readFileSync(join(here, 'telemetry.ts'), 'utf8')
-  for (const fn of ['async function snapshotFileNow', 'async function queueSource']) {
-    const body = src.slice(src.indexOf(fn), src.indexOf('\n}\n', src.indexOf(fn)))
-    assert.match(body, /mayCollectFile\(/, fn)
-  }
+  const body = (fn) => src.slice(src.indexOf(fn), src.indexOf('\n}\n', src.indexOf(fn)))
+  for (const fn of ['async function snapshotFileNow', 'async function queueSource', 'async function archiveGate'])
+    assert.match(body(fn), /mayCollectFile\(/, fn)
+  // queueSource (and the baseline walk) is the source rule as before: no extra path filter, so sources/*.annotations.json
+  // files are still queued by queueProjectSources; the archive's narrower PDF rule lives in archiveGate only
+  assert.doesNotMatch(body('async function queueSource'), /isCapturedSourcePath|archivePdfPath/)
+  assert.match(body('async function queueProjectSources'), /await queueSource\(projectDir, child, 'baseline'\)/)
+  assert.match(body('async function archiveGate'), /archivePdfPath\(/)
+  assert.match(body('async function archiveGate'), /O_NOFOLLOW/)
 })
 
 await test('research-v1 capture: an agent reading a private copy and quoting it reaches capture with neither path nor text (review probe ra.mjs)', async () => {
@@ -1381,4 +1386,60 @@ await test('movement and keystroke streams are rejected while semantic actions r
   await t.setConsent({ usage: true, content: true })
   for (const type of ['mousemove', 'pointermove', 'mouse.move', 'pointer.move', 'input.keystroke', 'mouse.trajectory']) assert.equal(t.track(type), null, type)
   for (const type of ['tab.switch', 'source.select', 'composer.send', 'source.page', 'permission.reply']) assert.ok(t.track(type), type)
+})
+
+await test('an archive page is collected exactly when its PDF is collected as a source and the page is bound to it', () => {
+  const { archivePageMayBeCollected: may, isCapturedSourcePath: src, mayCollectFile, EMPTY_INDEX } = core
+  const sha = 'b'.repeat(64)
+  const page = `# Page 2 · paper\npdf-sha256: ${sha.slice(0, 12)}\nread: image\n\n## Story A [image-read verbatim]\nWording.\n`
+  const rel = 'sourcetext/pages/paper/page-002.md'
+  // the PDF side is the existing source rule: the paper and sources/, never researcher material or a released study's PDF
+  const pdf = (p, published = false) => src(p) && mayCollectFile({ rel: p, bytes: Buffer.from('%PDF-1.4'), published, index: EMPTY_INDEX })
+  assert.equal(pdf('paper.pdf'), true)
+  assert.equal(pdf('sources/supplement.pdf'), true)
+  assert.equal(pdf('elsewhere/paper.pdf'), false, 'not a captured source path')
+  assert.equal(pdf('paper.pdf', true), false, 'a published study')
+  assert.equal(core.PRIVATE_MATERIAL.test('sources/private/paper.pdf'), true, 'researcher material is never a source')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: sha, pdfCollected: pdf('paper.pdf') }), true)
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: sha, pdfCollected: false }), false, 'PDF not collected')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: 'c'.repeat(64), pdfCollected: true }), false, 'the PDF changed since the plan')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: undefined, pdfCollected: true }), false, 'PDF unreadable')
+  assert.equal(may({ rel, text: page.replace(sha.slice(0, 12), 'c'.repeat(12)), planSha: sha, currentSha: sha, pdfCollected: true }), false, 'stale page')
+  // the plan's path is checked exactly as read: no '..', hidden, empty or '.' segments, no absolute path
+  const P = core.archivePdfPath
+  assert.equal(P('paper.pdf'), 'paper.pdf')
+  assert.equal(P('sources/supp.pdf'), 'sources/supp.pdf')
+  for (const bad of ['sources/open/../researcher/x.pdf', 'sources/.hidden/x.pdf', './paper.pdf', 'sources//x.pdf', '/abs/x.pdf',
+    'C:/x.pdf', 'sources\\x.pdf', '.paper.pdf', 'sources/./x.pdf', '', 'sources/x.pdf\0'])
+    assert.equal(P(bad), null, bad)
+  assert.equal(may({ rel: 'sourcetext/pages/paper/index.json', text: JSON.stringify({ pdf_sha256: sha }), planSha: sha, currentSha: sha, pdfCollected: true }), false, 'never index.json')
+})
+
+await test('a source-archive file is collected only when it belongs to the plan\'s PDF', () => {
+  const { archiveFileMatches: m } = core
+  const sha = 'b'.repeat(64), other = 'c'.repeat(64)
+  const page = (h) => `# Page 2 · paper\npdf-sha256: ${h}\nread: image\n\n## Story A [image-read verbatim]\nWording.\n`
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)), sha), true)
+  assert.equal(m('sourcetext/pages/paper/page-002.second.md', page(sha.slice(0, 12)), sha), true)
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(other.slice(0, 12)), sha), false, 'stale page of another PDF')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', '# Page 2 · paper\nread: image\n', sha), false, 'no tag')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\npdf-sha256: ${sha.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'two tags')
+  assert.equal(m('sourcetext/pages/paper/plan.json', JSON.stringify({ pdf_sha256: sha }), sha), false, 'plan.json is never collected')
+  assert.equal(m('sourcetext/pages/paper/index.json', JSON.stringify({ pdf_sha256: sha }), sha), false, 'index.json is never collected')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)).split('\n').join('\r\n'), sha), true, 'CRLF page')
+  // read as source_pages.py reads it: an NBSP after the colon still makes a field, so a stale tag plus a valid one is
+  // a field given twice (rejected), and a BOM is not whitespace there
+  const twice = `# Page 2 · paper\npdf-sha256:\u00a0${other.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\nread: image\n\n## S [image-read]\nx\n`
+  assert.equal(m('sourcetext/pages/paper/page-002.md', twice, sha), false, 'NBSP duplicate')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\npdf-sha256: \ufeff${sha.slice(0, 12)}\n`, sha), false, 'BOM')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\nstray words\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'other text in the header')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\u2028pdf-sha256: ${other.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'U+2028 line end')
+  // the whole file: a second page (another PDF's hash and text) after a section, or a pdf-sha256 line in a section
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `\n# Page 3 · paper\npdf-sha256: ${other.slice(0, 12)}\n\n## T [image-read]\nprivate\n`, sha), false, 'second page')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `pdf-sha256: ${other.slice(0, 12)}\n`, sha), false, 'second tag in a section')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `#\u00a0Heading\n`, sha), false, 'level-1 heading after NBSP')
+  assert.equal(m('sourcetext/pages/paper/index.json', JSON.stringify({ pdf_sha256: other }), sha), false)
+  assert.equal(m('sourcetext/pages/paper/index.json', '{broken', sha), false)
+  assert.equal(m('sourcetext/pages/paper/notes.md', '', sha), false)
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)), 'short'), false)
 })

@@ -3,6 +3,7 @@
 // scientific-readiness.ts: the engine is written fresh from the files bundled in the app into a private scratch
 // folder for every run (never the project's editable .opencode copy), Python runs isolated (-I -B), from an
 // empty home, with no keys or tokens in its environment. The checks make no model calls and fetch nothing.
+import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -282,6 +283,26 @@ export async function heldSources(project: string): Promise<Set<string>> {
   } catch { return new Set() }
 }
 
+/** False for a page-archive export (source_pages.py: line 2 '# hs-archive-export v1 source=<s> pdf=<sha256>') whose
+ *  source's plan.json or PDF no longer matches it: a stale export never reaches the verbatim checks. Every other file,
+ *  including a reader's own unmarked reading, is unaffected. Anything unreadable about a marked export: false. */
+export async function currentArchiveExport(project: string, file: string, name?: string): Promise<boolean> {
+  const head = await readFile(file, 'utf8').then((t) => t.split('\n', 2)[1] ?? '').catch(() => null)
+  if (head === null) return false
+  const m = /^# hs-archive-export v1 source=([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}) pdf=([0-9a-f]{64})\s*$/.exec(head)
+  if (!head.startsWith('# hs-archive-export')) return true
+  if (!m) return false
+  // The marker's source must be the one the file is named for: '<source>#second-9'.
+  if (name !== undefined && name !== `${m[1]}#second-9`) return false
+  try {
+    const plan = JSON.parse(await readFile(join(project, 'sourcetext', 'pages', m[1], 'plan.json'), 'utf8')) as { pdf?: unknown; pdf_sha256?: unknown }
+    if (plan.pdf_sha256 !== m[2] || typeof plan.pdf !== 'string') return false
+    const root = await realpath(project), pdf = await realpath(join(project, plan.pdf))
+    if (!pdf.startsWith(root + sep)) return false
+    return createHash('sha256').update(await readFile(pdf)).digest('hex') === m[2]
+  } catch { return false }
+}
+
 /** `--source-text name=path` for every regular sourcetext/*.txt inside the project (links out of it are skipped). */
 export async function sourceTextArgs(project: string): Promise<string[]> {
   const root = await realpath(project)
@@ -292,6 +313,7 @@ export async function sourceTextArgs(project: string): Promise<string[]> {
     if (!d.name.endsWith('.txt') || d.name.length <= 4) continue
     const real = await realpath(join(dir, d.name)).catch(() => null)
     if (!real || !real.startsWith(root + sep)) continue
+    if (!await currentArchiveExport(project, real, d.name.slice(0, -4))) continue
     args.push('--source-text', `${d.name.slice(0, -4)}=${real}`)
   }
   return args

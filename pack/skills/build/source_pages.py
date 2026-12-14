@@ -49,7 +49,10 @@ reading of the same page image (page-008.second.md: its own file, same page, sou
 title also tagged `image-read verbatim`, written by a reader who never saw the first transcription) has the same text;
 only whitespace and quote/dash variants are ignored. Otherwise it is unconfirmed (no second reading) or disputed.
 A description is never quoted as the paper's words. Unreadable stays unreadable: never guessed.
-The protocol checks (hsenv) do not read this archive: see the build skill for what confirmation does and does not mean.
+check also writes sourcetext/<source>#second-9.txt, the protocol checks' blind-reading format, from the pages whose
+every image-read part is confirmed verbatim (the second reader's text; a reading stands for its whole page there), and
+rewrites or removes it on every run: so wording confirmed here is not read a third time for the checks, and nothing
+unconfirmed, disputed or stale ever reaches them.
 Standard library only, plus pdfplumber / pypdfium2 from the HumanStudy runtime for plan and render.
 """
 import argparse
@@ -57,9 +60,11 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import unicodedata
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -284,6 +289,10 @@ def plan(pdf, source):
                   " re-read from the new PDF." % len(existing))
     rel = pdf_path.relative_to(_project()).as_posix()
     body = {"source": source, "pdf": rel, "pdf_sha256": digest, "pages": pages}
+    # A new plan (perhaps of another PDF) invalidates the export until check confirms pages again.
+    export_problem = clear_readings(source)
+    if export_problem:
+        print("note: " + export_problem)
     _write_atomic(folder / "plan.json", json.dumps(body, indent=2, ensure_ascii=False) + "\n")
     need = [p for p in pages if p["needs_image"]]
     print("%s: %d pages; %d may need their image (%s)." % (source, len(pages), len(need), _ranges([p["page"] for p in need]) or "none"))
@@ -457,11 +466,14 @@ PAGE_NAME_RE = re.compile(r"page-(\d{3,})(\.second)?\.md")
 def _check(source, strict=False):
     root = _project()
     folder = _page_dir(source)
+    # The export goes first: whatever happens below, an earlier one never outlives this check.
+    export_problem = clear_readings(source)
     plan = _load_plan(source)
     _no_links(folder)
     digest = plan.get("pdf_sha256") or ""
     pdf = plan.get("pdf")
     problems, pending, unconfirmed, disputed, stale, pages = [], [], [], [], [], {}
+    confirmed = []   # (page, section title, the second reading's text) of every confirmed verbatim section
     try:
         current = _sha256(_inside(pdf)) if pdf else None
     except (ArchiveError, OSError):
@@ -539,8 +551,12 @@ def _check(source, strict=False):
         verbatim = []
         # Any validation error in either reading, or a stale reading, leaves every verbatim section unconfirmed.
         comparable = second_ok and not errors and page not in stale
+        page_confirmed = []
+        image_parts = 0
         for title, tag, body in sections:
             counts[tag] += 1
+            if tag in ("image-read", "image-read verbatim"):
+                image_parts += 1
             if tag != "image-read verbatim":
                 continue
             other = second.get(title) if comparable else None
@@ -549,6 +565,12 @@ def _check(source, strict=False):
             verbatim.append({"section": title, "state": state})
             (unconfirmed if state == "unconfirmed" else disputed if state == "disputed" else []).append(
                 "page %d: %s" % (page, title))
+            if state == "confirmed":
+                page_confirmed.append((page, title, other))
+        # For the protocol checks a reading of a page stands for the whole page (a cite of that page that it does not
+        # match counts as disagreement), so only a page whose every image-read part is confirmed is exported.
+        if page_confirmed and len(page_confirmed) == image_parts:
+            confirmed.extend(page_confirmed)
         pages[str(page)] = {"file": path.name, "read": fields.get("read"), "text_layer": fields.get("text-layer"),
                             "sections": counts, "verbatim": verbatim, "sha256": _sha256(path),
                             "second_reading": spath.name if second_ok else None, "stale": page in stale}
@@ -558,7 +580,14 @@ def _check(source, strict=False):
              "pages_needing_image": sum(1 for e in planned.values() if e.get("needs_image")),
              "pending": pending, "unconfirmed": unconfirmed, "disputed": disputed, "stale": stale,
              "problems": len(problems), "pages": pages}
+    if export_problem:
+        problems.append(export_problem)
+        index["problems"] = len(problems)
     _write_atomic(folder / "index.json", json.dumps(index, indent=2, ensure_ascii=False) + "\n")
+    # Only after a complete check without problems, from the current PDF.
+    exported = write_readings(source, digest, confirmed) if pdf_ok and not problems else 0
+    if exported:
+        print("%s: %d confirmed verbatim section(s) written for the protocol checks." % (EXPORT_NAME % source, exported))
     print("%s: %d of %d pages archived; %d may need an image." % (source, len(pages), index["pages_total"],
                                                                  index["pages_needing_image"]))
     for label, items in (("problem", problems), ("pending (`now` pages without a page file)", pending),
@@ -575,6 +604,251 @@ def _check(source, strict=False):
     return 1 if strict and (pending or unconfirmed or disputed or stale) else 0
 
 
+# The protocol checks (hsenv.checks) read independent blind readings of a source from sourcetext/<source>#second*.txt,
+# lines 'p<N> | <screen> | <kind> | <printed text>' under a 'format v3' first line. Confirmed archive wording (two
+# independent image readings that agree, from the current PDF) is such a reading: check writes it here after a complete
+# check, and removes it first thing on every check and plan, so it only ever holds what is confirmed now. hsenv accepts
+# only #second-<digits> names, so the file is marked on line 2 and this tool never touches a file without the mark (a
+# reader's own reading under that name is left alone and reported).
+EXPORT_NAME = "%s#second-9.txt"
+EXPORT_MARK = "# hs-archive-export v1"
+
+
+def _export_path(source):
+    _page_dir(source)   # a valid source name only: the file is always directly under sourcetext/
+    return _project() / "sourcetext" / (EXPORT_NAME % source)
+
+
+EXPORT_MARK_RE = re.compile(r"# hs-archive-export v1 source=([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}) pdf=([0-9a-f]{64})")
+
+
+MARK_READ_LIMIT = 64 * 1024
+
+
+def _read_mark(path):
+    """(inode, device, marker match) of a regular file opened without following a link, or None (no file, a link, not
+    a regular file, unreadable). Its first two lines are read whole (up to 64 KB); the marker is line 2, newline-
+    terminated, and must match EXPORT_MARK_RE as a full line."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        data = b""
+        while data.count(b"\n") < 2 and len(data) < MARK_READ_LIMIT:
+            chunk = os.read(fd, min(8192, MARK_READ_LIMIT - len(data)))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    lines = data.split(b"\n")
+    if len(lines) < 3:   # fewer than two newline-terminated lines
+        return st.st_ino, st.st_dev, None
+    try:
+        second = lines[1].decode("utf-8")
+    except UnicodeDecodeError:
+        return st.st_ino, st.st_dev, None
+    if second.endswith("\r"):   # a CRLF line (a Windows editor or checkout)
+        second = second[:-1]
+    return st.st_ino, st.st_dev, EXPORT_MARK_RE.fullmatch(second)
+
+
+def _ours(path, source):
+    """True when the file at path is this archive's export: a regular file (not a link) whose line 2 is the exact
+    marker naming this source."""
+    got = _read_mark(path)
+    return bool(got and got[2] and got[2].group(1) == source)
+
+
+def _link_back(src, dst):
+    """Hard-link src at dst only if dst is free (atomic: fails when it exists), without following a link."""
+    try:
+        os.link(str(src), str(dst), follow_symlinks=False)
+    except (NotImplementedError, TypeError):
+        os.link(str(src), str(dst))
+
+
+KEPT_DIR = Path(".humanstudy") / "tmp" / "kept"
+
+
+def _keep_unique(moved, path):
+    """Keep the moved entry (a file, a folder or a link) in a freshly made private folder under .humanstudy/tmp/kept/
+    (never synced, exported or released; nothing else can be at its name there). Returns its project-relative path."""
+    base = _project() / KEPT_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    _no_links(KEPT_DIR)
+    fresh = Path(tempfile.mkdtemp(prefix="%s-" % path.name.replace("#", "_"), dir=str(base)))
+    target = fresh / path.name
+    os.rename(str(moved), str(target))   # into a new empty folder: the name cannot exist
+    return target.relative_to(_project()).as_posix()
+
+
+def _put_back(moved, path):
+    """Return a moved regular file to path by hard link, which never overwrites (FileExistsError if path was taken
+    meanwhile); anything else (a folder, a link, a failed link, a taken name) is kept under .humanstudy/tmp/kept/.
+    Never os.rename onto a name that may exist, and never leaves the .aside- name behind."""
+    try:
+        st = os.lstat(str(moved))
+        if stat.S_ISREG(st.st_mode):
+            _link_back(moved, path)
+            os.unlink(str(moved))
+            return "kept", None
+    except OSError:
+        pass
+    return "renamed", _keep_unique(moved, path)
+
+
+def _take_aside(path, source):
+    """Atomically move a regular file at path to a unique hidden name in the same folder, then decide on the moved
+    file: ('ours', moved) for this archive's export (the caller removes it), ('kept', None) when it is not ours and was
+    put back at path, ('renamed', where) when it is not ours and could not be put back (kept under
+    .humanstudy/tmp/kept/), ('untouched', None) for a folder or link at path, which is never moved, or ('absent', None).
+    Ownership is decided on the moved file, which nothing else names, so a file written at path meanwhile is never
+    removed. Residual risk: a writer that held path open writes into the moved file; that file is still checked for
+    the marker before it is removed."""
+    try:
+        st = os.lstat(str(path))
+    except FileNotFoundError:
+        return "absent", None
+    if not stat.S_ISREG(st.st_mode):
+        return "untouched", None
+    moved = path.parent / (".%s.aside-%s.tmp" % (path.name, uuid.uuid4().hex))
+    try:
+        os.rename(str(path), str(moved))
+    except FileNotFoundError:
+        return "absent", None
+    got = _read_mark(moved)
+    if got and got[2] and got[2].group(1) == source:
+        return "ours", moved
+    return _put_back(moved, path)
+
+
+def _not_ours(path, how, name):
+    if how == "renamed":
+        return ("sourcetext/%s was not written by source_pages.py and could not be put back (its name was taken "
+                "meanwhile): it is kept as %s" % (path.name, name))
+    return ("sourcetext/%s was not written by source_pages.py: left untouched, and the archive's confirmed pages are "
+            "not exported while it is there (rename it to the next free #second-<k> name)" % path.name)
+
+
+def clear_readings(source):
+    """Remove the archive's export, if any. Returns a problem when a file this tool did not write is at its name."""
+    path = _export_path(source)
+    if not (path.exists() or path.is_symlink()):
+        return None
+    _no_links(path.parent)
+    how, what = _take_aside(path, source)
+    if how == "ours":
+        os.unlink(str(what))
+        return None
+    if how == "absent":
+        return None
+    return _not_ours(path, how, what)
+
+
+_HSENV = None
+
+
+def _hsenv():
+    """hsenv's checks module (the engine the protocol checks run), or None when it cannot be imported."""
+    global _HSENV
+    if _HSENV is None:
+        _HSENV = False
+        here = Path(__file__).resolve()
+        for cand in (_project() / ".opencode" / "hsenv", here.parents[2] / "runtime" / "hsenv", here.parents[2] / "hsenv"):
+            if (cand / "hsenv" / "checks.py").is_file() and str(cand) not in sys.path:
+                sys.path.insert(0, str(cand))
+        try:
+            from hsenv import checks as _hc   # noqa: E402
+            _HSENV = _hc
+        except Exception:  # noqa: BLE001 - without hsenv, text with markup characters is not exported
+            _HSENV = False
+    return _HSENV or None
+
+
+def _round_trips(page, line, field):
+    """True when hsenv reads the exported line back as exactly this text: one plain `text` line on the page, no style
+    field, and its content (after hsenv strips its reader marks, [value …], style fields and pipes) equal to the
+    wording. Without hsenv, only text free of its markup characters ('[', ']', '|') is exported."""
+    hc = _hsenv()
+    if hc is None:
+        return not any(ch in field for ch in "[]|")
+    try:
+        rows = hc._reading_lines_c(line, frozenset([page]), (), True)
+        if len(rows) != 1:
+            return False
+        row = rows[0]
+        return row["kind"] == "text" and not row["style"] and set(row["fields"]) == {hc._norm(field)}
+    except Exception:  # noqa: BLE001 - anything hsenv cannot read is left out
+        return False
+
+
+def write_readings(source, digest, confirmed):
+    """Write sourcetext/<source>#second-9.txt from confirmed archive wording: the second reader's text, unchanged,
+    one line per paragraph (line breaks inside a paragraph become spaces), on its page. A page with a paragraph hsenv
+    could not read unchanged is left out (the checks then need their own blind reading of it). Returns the number of
+    sections written. The caller has already removed any earlier export (clear_readings)."""
+    path = _export_path(source)
+    by_page = {}
+    for page, title, text in confirmed:
+        by_page.setdefault(page, []).append((title, text))
+    lines, written = [], 0
+    for page in sorted(by_page):
+        out = []
+        for title, text in sorted(by_page[page]):
+            screen = " ".join(title.replace("|", "/").split())
+            for paragraph in re.split(r"\n\s*\n", text.strip()):
+                field = " ".join(paragraph.split())
+                if not field:
+                    continue
+                line = "p%d | %s | text | %s" % (page, screen, field)
+                if not _round_trips(page, line, field):
+                    out = None
+                    break
+                out.append(line)
+            if out is None:
+                break
+        if out:
+            lines += out
+            written += len(by_page[page])
+    if not lines or not re.fullmatch(r"[0-9a-f]{64}", digest or ""):
+        return 0
+    head = ["format v3 · archive export",
+            "%s source=%s pdf=%s" % (EXPORT_MARK, source, digest),
+            "# Written by source_pages.py check from confirmed second readings of sourcetext/pages/%s/. Removed and "
+            "rewritten on every check; never edit by hand." % source]
+    folder = _no_links(path.parent)
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".%s." % path.name, suffix=".tmp", dir=str(folder))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:   # LF on every system
+            f.write("\n".join(head + lines) + "\n")
+        # Only over nothing or our own export: an existing file is moved aside and judged there (atomic), never
+        # replaced in place; the new file is then linked in, which fails if anything took the name meanwhile.
+        if path.exists() or path.is_symlink():
+            how, what = _take_aside(path, source)
+            if how == "ours":
+                os.unlink(str(what))
+            elif how != "absent":
+                print("note: " + _not_ours(path, how, what))
+                return 0
+        try:
+            _link_back(tmp, path)
+        except FileExistsError:
+            return 0
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return written
+
+
 def check(source, strict=False):
     """_check, guarded: whatever stops it (an unreadable plan or page, a bad path, a deeply nested file), the index
     is rewritten as checked-and-failed, so an earlier 'confirmed' never survives a check that could not finish."""
@@ -588,6 +862,7 @@ def check(source, strict=False):
                           "pending": [], "unconfirmed": ["all pages (the check could not finish)"], "disputed": [],
                           "stale": [], "problems": 1, "pages": {}}
                 _write_atomic(folder / "index.json", json.dumps(failed, indent=2, ensure_ascii=False) + "\n")
+            clear_readings(source)   # nothing counts as confirmed for the protocol checks either
         except Exception:  # noqa: BLE001 - the original error is the one to report
             pass
         if isinstance(e, ArchiveError):

@@ -408,6 +408,17 @@ class Planning(unittest.TestCase):
             self.assertEqual(sp.plan("paper.pdf", "paper"), 0)
         self.assertIn("could not be read as a plan", out.getvalue())
 
+    def test_plan_removes_the_archive_export(self):
+        Path("paper.pdf").write_bytes(PDF)
+        Path("sourcetext/pages/paper").mkdir(parents=True)
+        export = Path("sourcetext/paper#second-9.txt")
+        export.write_text("format v3 · archive export\n%s source=paper pdf=%s\np2 | S | text | x\n" % (sp.EXPORT_MARK, "0" * 64), "utf-8")
+        self.fake_tables(["", "Words. " * 30])
+        self.fake_images()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sp.plan("paper.pdf", "paper"), 0)
+        self.assertFalse(export.exists())
+
     def test_garbled_and_ranges(self):
         self.assertFalse(sp.garbled("This is an ordinary paragraph of a born-digital paper with real words in it."))
         self.assertTrue(sp.garbled("(cid:12)(cid:3)(cid:44) (cid:9) text (cid:1)"))
@@ -416,3 +427,240 @@ class Planning(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadingsExport(unittest.TestCase):
+    """Confirmed archive wording reaches the protocol checks as a blind reading, and nothing else does."""
+    export = Path("sourcetext/paper#second-9.txt")
+    setUp = Archive.setUp
+    run_check = Archive.run_check
+    write = Archive.write
+
+    def test_confirmed_page_is_exported_and_hsenv_accepts_it(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND)
+        self.run_check()
+        text = self.export.read_text("utf-8")
+        self.assertTrue(text.startswith("format v3"))
+        self.assertIn("p2 | Story A | text | Imagine that the U.S. is preparing for the outbreak of an unusual disease.", text)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hsenv"))
+        from hsenv import checks  # noqa: E402
+        from types import SimpleNamespace
+        served = "Imagine that the U.S. is preparing for the outbreak of an unusual disease."
+        raw = {"id": "fixture", "meta": {"sources": {"paper": {}}}, "data": {"story": {
+            "text": served, "cite": {"source": "paper", "page": 2, "label": "verbatim", "read": "image"}}}}
+        proto = SimpleNamespace(raw=raw, data=raw["data"], stages={})
+        self.assertTrue(checks.check_verbatim(proto, {"paper": "garbled"})["image_unconfirmed"], "without the export")
+        report = checks.check_verbatim(proto, {"paper": "garbled", "paper#second-9": text})
+        self.assertEqual(report["image_unconfirmed"], [], report)
+        self.assertEqual(report["image_disputed"], [], report)
+        # different served wording is disputed by the exported reading, never confirmed
+        raw["data"]["story"]["text"] = "Imagine that the U.S. is preparing for an unusual disease."
+        report = checks.check_verbatim(proto, {"paper": "garbled", "paper#second-9": text})
+        self.assertTrue(report["image_unconfirmed"] or report["image_disputed"], report)
+
+    def test_disputed_unconfirmed_partial_or_stale_pages_are_never_exported(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND.replace("unusual", "Asian"))
+        self.run_check()
+        self.assertFalse(self.export.exists())
+        # a page with a single-read image part: a reading of the page would stand for it, so it is not exported
+        self.write("page-002.md", PAGE.replace("## Figure 1 [description]", "## Table 1 [image-read]\n| a |\n\n## Figure 1 [description]"))
+        self.write("page-002.second.md", SECOND)
+        self.run_check()
+        self.assertFalse(self.export.exists())
+        # confirmed, then the PDF changes: the export is removed
+        self.write("page-002.md", PAGE)
+        self.run_check()
+        self.assertTrue(self.export.exists())
+        Path("paper.pdf").write_bytes(b"%PDF-1.4 another")
+        self.run_check()
+        self.assertFalse(self.export.exists())
+
+    def test_a_failed_check_removes_the_export(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND)
+        self.run_check()
+        self.assertTrue(self.export.exists())
+        (self.folder / "plan.json").write_bytes(b"\xff not json")
+        with self.assertRaises(SystemExit):
+            self.run_check()
+        self.assertFalse(self.export.exists())
+
+
+class ExportSafety(unittest.TestCase):
+    """Codex review of the export (#212): a reader's own file, ordering, literal pipes, replanning."""
+    export = Path("sourcetext/paper#second-9.txt")
+    setUp = Archive.setUp
+    run_check = Archive.run_check
+    write = Archive.write
+
+    def confirm(self, story="Imagine that the U.S. is preparing for the outbreak of an unusual disease."):
+        page = PAGE.replace("Imagine that the U.S. is preparing for the outbreak of an unusual disease.", story)
+        self.write("page-002.md", page)
+        self.write("page-002.second.md", SECOND.replace(
+            "Imagine  that the U.S. is preparing\nfor the outbreak of an unusual disease.", story))
+        return self.run_check()
+
+    def test_export_is_marked_with_source_and_pdf(self):
+        self.confirm()
+        lines = self.export.read_text("utf-8").splitlines()
+        self.assertEqual(lines[1], "%s source=paper pdf=%s" % (sp.EXPORT_MARK, SHA))
+
+    def test_a_readers_own_file_is_never_touched(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        self.export.write_text("format v3\np2 | x | text | a reader's own reading\n", "utf-8")
+        code, out, _ = self.confirm()
+        self.assertEqual(code, 1)
+        self.assertIn("was not written by source_pages.py", out)
+        self.assertIn("a reader's own reading", self.export.read_text("utf-8"))
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        self.assertIn("a reader's own reading", self.export.read_text("utf-8"))
+
+    def test_export_is_removed_before_anything_can_fail(self):
+        self.confirm()
+        self.assertTrue(self.export.exists())
+        real = sp._write_atomic
+        def failing(path, text):
+            if path.name == "index.json":
+                raise OSError("disk full")
+            return real(path, text)
+        sp._write_atomic = failing
+        try:
+            code, _, _ = (lambda: (sp.check("paper"), None, None))()
+        finally:
+            sp._write_atomic = real
+        self.assertEqual(code, 1)
+        self.assertFalse(self.export.exists())
+
+    def test_literal_pipes_are_kept(self):
+        self.confirm("Choose A | B, then continue.")
+        text = self.export.read_text("utf-8")
+        self.assertIn("p2 | Story A | text | Choose A | B, then continue.", text)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hsenv"))
+        from hsenv import checks  # noqa: E402
+        from types import SimpleNamespace
+        raw = {"id": "f", "meta": {"sources": {"paper": {}}}, "data": {"s": {
+            "text": "Choose A | B, then continue.", "cite": {"source": "paper", "page": 2, "label": "verbatim", "read": "image"}}}}
+        report = checks.check_verbatim(SimpleNamespace(raw=raw, data=raw["data"], stages={}), {"paper": "x", "paper#second-9": text})
+        self.assertEqual((report["image_unconfirmed"], report["image_disputed"]), ([], []), report)
+
+    def test_a_page_hsenv_would_misread_is_not_exported(self):
+        # 'bold' before a '|' is read by hsenv as a style field: the page is left for hsenv's own blind reading
+        self.confirm("bold | text")
+        self.assertFalse(self.export.exists())
+
+    def test_only_an_exact_marker_is_ours(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        for second in ("# hs-archive-export v1", "# hs-archive-export v1 source=paper pdf=abc",
+                       "# hs-archive-export v1 source=other pdf=%s" % SHA, "# hs-archive-export v1 source=paper pdf=%s extra" % SHA,
+                       "  # hs-archive-export v1 source=paper pdf=%s" % SHA):
+            self.export.write_text("format v3\n%s\np2 | x | text | keep\n" % second, "utf-8")
+            self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"), second)
+            self.assertIn("keep", self.export.read_text("utf-8"))
+        self.export.write_text("format v3\n# hs-archive-export v1 source=paper pdf=%s\n" % SHA, "utf-8")
+        self.assertIsNone(sp.clear_readings("paper"))
+        self.assertFalse(self.export.exists())
+
+    def test_marker_line_is_read_whole(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        valid = "# hs-archive-export v1 source=paper pdf=%s" % SHA
+        # a valid prefix followed by more on the same line past the first 4 KB is not the marker
+        self.export.write_text("format v3\n" + valid + " " + "x" * 9000 + "\nkeep\n", "utf-8")
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        # a marker without its newline (the file ends there) is not the marker either
+        self.export.write_text("format v3\n" + valid, "utf-8")
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        self.assertTrue(self.export.exists())
+
+    def kept(self):
+        base = Path(".humanstudy/tmp/kept")
+        return [p for p in base.rglob("*") if p.is_file()] if base.is_dir() else []
+
+    def test_a_file_taking_the_name_meanwhile_is_kept(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        self.export.write_text("format v3\np2 | x | text | a reader's reading\n", "utf-8")
+        real = sp._link_back
+        def taken(src, dst):
+            if str(dst).endswith("#second-9.txt") and not Path(dst).exists():
+                Path(dst).write_text("format v3\np2 | x | text | written meanwhile\n", "utf-8")
+            return real(src, dst)
+        sp._link_back = taken
+        try:
+            problem = sp.clear_readings("paper")
+        finally:
+            sp._link_back = real
+        self.assertIn("kept as .humanstudy/tmp/kept/", problem)
+        kept = self.kept()
+        self.assertEqual(len(kept), 1)
+        self.assertIn("a reader's reading", kept[0].read_text("utf-8"))
+        self.assertIn("written meanwhile", self.export.read_text("utf-8"))
+        self.assertEqual([p.name for p in Path("sourcetext").iterdir() if p.is_file()], ["paper#second-9.txt"],
+                         "no backup or .aside- file in sourcetext/ (it would reach the checks and releases)")
+
+    def test_kept_names_never_collide(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        real = sp._link_back
+        def taken(src, dst):
+            if str(dst).endswith("#second-9.txt"):
+                raise FileExistsError(dst)
+            return real(src, dst)
+        sp._link_back = taken
+        try:
+            for i in range(3):   # within the same second
+                self.export.write_text("format v3\np2 | x | text | reader %d\n" % i, "utf-8")
+                self.assertIn("kept as", sp.clear_readings("paper"))
+        finally:
+            sp._link_back = real
+        self.assertEqual(sorted(p.read_text("utf-8")[-9:-1] for p in self.kept()), ["reader 0", "reader 1", "reader 2"])
+        self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name or ".kept-" in p.name])
+
+    def test_a_folder_or_link_at_the_export_name_is_never_moved(self):
+        self.export.mkdir(parents=True)
+        (self.export / "inside.txt").write_text("x", "utf-8")
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        self.assertTrue((self.export / "inside.txt").exists())
+        self.export.joinpath("inside.txt").unlink()
+        self.export.rmdir()
+        Path("elsewhere.txt").write_text("format v3\n# hs-archive-export v1 source=paper pdf=%s\n" % SHA, "utf-8")
+        os.symlink(os.path.abspath("elsewhere.txt"), str(self.export))
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        self.assertTrue(self.export.is_symlink())
+        self.assertTrue(Path("elsewhere.txt").exists())
+        self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name])
+
+    def test_crlf_marker_is_ours_and_export_is_lf(self):
+        self.confirm()
+        raw = self.export.read_bytes()
+        self.assertNotIn(b"\r\n", raw)
+        self.export.write_bytes(raw.replace(b"\n", b"\r\n"))
+        self.assertIsNone(sp.clear_readings("paper"))
+        self.assertFalse(self.export.exists())
+
+    def test_creating_never_overwrites_a_file_that_appeared(self):
+        real = sp._link_back
+        def appeared(src, dst):
+            if not Path(dst).exists():
+                Path(dst).write_text("format v3\np2 | x | text | appeared\n", "utf-8")
+            return real(src, dst)
+        sp._link_back = appeared
+        try:
+            self.confirm()
+        finally:
+            sp._link_back = real
+        self.assertIn("appeared", self.export.read_text("utf-8"))
+        self.assertFalse([p for p in Path("sourcetext").iterdir() if p.name.endswith(".tmp")])
+
+    def test_hsenv_markup_is_never_exported(self):
+        # '[value red: blue]' is hsenv reader syntax: exported as is it would confirm 'Choose blue now.'
+        for story in ("Choose [value red: blue] now.", "Choose [uncertain] now.", "bold | text"):
+            self.confirm(story)
+            self.assertFalse(self.export.exists(), story)
+        self.confirm("Choose [the] red one.")   # a bracket hsenv keeps as printed text round-trips
+        self.assertEqual(self.export.exists(), sp._round_trips(2, "p2 | Story A | text | Choose [the] red one.", "Choose [the] red one."))
+
+    def test_replanning_removes_the_export(self):
+        self.confirm()
+        self.assertTrue(self.export.exists())
+        self.assertIsNone(sp.clear_readings("paper"))
+        self.assertFalse(self.export.exists())
