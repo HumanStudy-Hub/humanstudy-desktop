@@ -28,6 +28,7 @@ const agentMod = await import(pathToFileURL(join(out, 'research-agent.js')).href
 rmSync(out, { recursive: true, force: true })
 const { createReplay, DISK_CAP } = replayMod
 const { programDiff } = core
+const { createProjectOwnership } = core
 const { createTelemetry, sanitizeEvent, CONSENT_VERSION, FLUSH_AT, QUEUE_CAP, MAX_BATCH, FLUSH_INTERVAL_MS, MAX_DURATION_MS } = core
 
 const SB = 'https://sb.test'
@@ -70,8 +71,11 @@ function make({ storage = memoryStorage(), server = stubServer(), email = EMAIL 
     fetch: (...a) => server.fetch(...a),
     storage,
     accountEmail: () => ctx.email,
-    auth: async () =>
-      ctx.email ? { supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID } : null,
+    auth: async () => {
+      // Test hook: another account signs in while credentials are being fetched.
+      if (ctx.switchDuringAuth) ctx.email = ctx.switchDuringAuth
+      return ctx.email ? { supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID } : null
+    },
     appVersion: '0.1.0',
     platform: 'darwin',
     now: () => clock,
@@ -178,6 +182,28 @@ await test('declining sends nothing; consent is per account', async () => {
   assert.equal(t.status().decided, false)
   await t.flush({ force: true })
   assert.equal(server.calls.length, 0)
+})
+
+await test('Settings activity is per account: another account on this computer sees none of it', async () => {
+  const storage = memoryStorage()
+  const { t, ctx } = make({ storage })
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  await t.flush({ force: true })
+  assert.ok(t.status().sent > 0)
+  assert.ok(t.status().lastSentAt)
+  assert.ok(t.recent().length > 0)
+  ctx.email = 'other@example.org'
+  assert.equal(t.status().sent, 0, 'sent count is not another account\'s')
+  assert.equal(t.status().lastSentAt, undefined)
+  assert.deepEqual(t.recent(), [], 'recent events are not another account\'s')
+  // A restart keeps the separation; rows stored before accounts were recorded are never shown.
+  storage.s.recent.push({ row: { id: 'legacy', event_type: 'ui.legacy' }, status: 'sent' })
+  const again = make({ storage, email: 'other@example.org' })
+  assert.deepEqual(again.t.recent(), [])
+  const back = make({ storage, email: EMAIL })
+  assert.ok(back.t.recent().length > 0 && back.t.recent().every((r) => r.row.event_type !== 'ui.legacy' && !('acct' in r)))
+  assert.ok(back.t.status().sent > 0)
 })
 
 await test('consent.granted, conversation gating, batching at FLUSH_AT, exact PostgREST request', async () => {
@@ -395,7 +421,10 @@ function replayServer() {
     srv.calls.push({ url, method: init.method, headers: init.headers, body: init.body })
     if (srv.throw) throw new TypeError('fetch failed')
     if (url.includes('/rest/v1/')) return new Response(null, { status: init.method === 'DELETE' ? 204 : srv.rowStatus })
-    if (url.includes('/object/list/')) return new Response(JSON.stringify([]), { status: 200 })
+    if (url.includes('/object/list/')) {
+      srv.onList?.()
+      return new Response(JSON.stringify(srv.objects ?? []), { status: 200 })
+    }
     return new Response(null, { status: srv.status })
   }
   return srv
@@ -409,7 +438,7 @@ function makeReplay({ allowed = true, capBytes, email = EMAIL, interactionOnly =
     fetch: (...a) => server.fetch(...a),
     auth: async () => ({ supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID }),
     allowed: () => ctx.allowed,
-    acct: () => (email ? 'acct1' : null),
+    acct: () => (ctx.acct !== undefined ? ctx.acct : email ? 'acct1' : null),
     appVersion: '0.2.0',
     interactionOnly,
     now: () => clock,
@@ -450,6 +479,85 @@ await test('replay gating: nothing is stored or queued without usage + content c
   await on.r.flush({ force: true })
   assert.equal(on.disk.files.size, 0)
   assert.equal(on.server.calls.length, 0)
+})
+
+await test('replay: declining, withdrawing or signing out never erases another account\'s unsent recordings', async () => {
+  const { r, disk, ctx } = makeReplay()
+  r.addChunk({ sessionId: SID, startedAt: 1, endedAt: 2, bytes: bytes(10) })
+  const mine = disk.files.size
+  assert.ok(mine > 0)
+  ctx.acct = 'acct2'; ctx.allowed = false   // another account signed in, without consent
+  await r.flush({ force: true })
+  assert.equal(disk.files.size, mine, 'acct1 recordings stay')
+  ctx.acct = null                          // signed out: nothing removed
+  await r.flush({ force: true })
+  assert.equal(disk.files.size, mine)
+  r.clearLocal('acct2')
+  assert.equal(disk.files.size, mine)
+  r.clearLocal('acct1')                    // acct1 withdraws: its recordings go
+  assert.equal(disk.files.size, 0)
+})
+
+await test('deleteMyData refuses when the account changes while it waits; upload errors are per account', async () => {
+  const { t, server, ctx } = make()
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  // Another account signs in while credentials are fetched: nothing is deleted, no DELETE is sent.
+  const before = server.calls.length
+  ctx.switchDuringAuth = 'other@example.org'
+  await assert.rejects(() => t.deleteMyData(), /account changed/)
+  assert.ok(!server.calls.slice(before).some((c) => c.method === 'DELETE'), 'no DELETE was sent')
+  // An upload error recorded for one account is not shown to another.
+  ctx.email = EMAIL
+  ctx.switchDuringAuth = undefined
+  server.status = 500
+  t.track('project.opened')
+  await t.flush({ force: true })
+  assert.ok(t.status().lastError, 'the account that failed sees its error')
+  ctx.email = 'other@example.org'
+  assert.equal(t.status().lastError, undefined, 'another account does not')
+})
+
+await test('replay deleteAll stops before any storage DELETE when the account changes while it lists objects', async () => {
+  const { r, server, ctx } = makeReplay()
+  server.objects = [{ id: 'o1', name: 'chunk.json.gz' }]
+  server.onList = () => { ctx.acct = 'acct2' }
+  await assert.rejects(() => r.deleteAll(), /account changed/)
+  assert.ok(!server.calls.some((c) => c.url.includes('/storage/v1/object/') && !c.url.includes('/list/') && c.method === 'DELETE'), 'no storage DELETE')
+})
+
+await test('upload errors belong to the account the upload ran for, even if another signs in meanwhile', async () => {
+  const { t, server, ctx } = make()
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  server.status = 500
+  const realFetch = server.fetch
+  server.fetch = async (...a) => { ctx.email = 'other@example.org'; return realFetch(...a) } // switch mid-request
+  await t.flush({ force: true })
+  server.fetch = realFetch
+  assert.equal(t.status().lastError, undefined, 'the account signed in now did not fail')
+  ctx.email = EMAIL
+  assert.ok(t.status().lastError, 'the account the upload ran for sees its error')
+})
+
+await test('"Download my data": an account exports only projects it explicitly opened; lookups and refreshes register nothing', async () => {
+  let who = 'A', consented = true
+  const looked = []
+  const ids = new Map([['pa', '/projects/a'], ['pb', '/projects/b']])
+  const own = createProjectOwnership({ signedIn: () => who, consented: () => consented, projectId: (dir) => { looked.push(dir); return dir === '/projects/a' ? 'pa' : 'pb' } })
+  own.opened('/projects/a')                      // A opens project a
+  assert.deepEqual(own.exportable(ids, 'A'), [['pa', '/projects/a']])
+  who = 'B'                                      // switch to B: a background refresh or lookup registers nothing
+  assert.deepEqual(own.exportable(ids, 'B'), [], 'B does not get A\'s project')
+  own.opened('/projects/b')                      // B opens project b
+  assert.deepEqual(own.exportable(ids, 'B'), [['pb', '/projects/b']])
+  assert.deepEqual(own.exportable(ids, 'A'), [['pa', '/projects/a']], 'A still only a')
+  consented = false; who = 'C'
+  own.opened('/projects/a')                      // without research consent nothing registers (no id is written)
+  assert.deepEqual(own.exportable(ids, 'C'), [])
+  who = null; consented = true
+  own.opened('/projects/a')                      // signed out: nothing
+  assert.equal(looked.length, 2, 'the project id is only looked up for a registering open')
 })
 
 await test('replay upload: storage object then row, local file deleted only after both succeed', async () => {

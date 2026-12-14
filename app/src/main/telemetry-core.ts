@@ -72,7 +72,11 @@ export interface StoredState {
   consent?: StoredConsent
   sent: number
   lastSentAt?: string
+  /** Per account (hash): what Settings → Research data shows. `sent`/`lastSentAt` above are this computer's totals. */
+  sentBy?: Record<string, { sent: number; lastSentAt?: string }>
 }
+/** A recent row as stored on this computer, with the account it was recorded for. */
+type StoredRecent = TelemetryRecent & { acct?: string }
 interface QueueEntry {
   acct: string
   row: TelemetryRow
@@ -666,10 +670,14 @@ export function createTelemetry(deps: TelemetryDeps) {
   st.writeState(state)
   const sessionId = randomUUID()
   let queue: QueueEntry[] = parseQueue(st.readQueue())
-  let recent: TelemetryRecent[] = st.readRecent().slice(-RECENT_CAP).map((r) => (r && r.row && r.status === 'pending' ? { ...r, row: capDuration(r.row) } : r))
+  // Recent rows carry the account they were recorded for; rows from before that (no account) are never shown,
+  // since they may belong to someone else who used this computer.
+  let recent: StoredRecent[] = (st.readRecent() as StoredRecent[]).slice(-RECENT_CAP).map((r) => (r && r.row && r.status === 'pending' ? { ...r, row: capDuration(r.row) } : r))
   let failures = 0
   let nextAttemptAt = 0
   let lastError: string | undefined
+  /** The account the last upload error happened for: another account signed in later never sees it. */
+  let lastErrorAcct: string | null = null
   let inflight: Promise<void> | null = null
   /** Set while consent is being withdrawn, so a running flush stops before its next request. */
   let stopRequested = false
@@ -723,10 +731,10 @@ export function createTelemetry(deps: TelemetryDeps) {
       usage: Boolean(c?.usage),
       content: Boolean(c?.usage && c?.content),
       decidedAt: c?.decidedAt,
-      sent: state.sent,
+      sent: acct ? state.sentBy?.[acct]?.sent ?? 0 : 0,
       pending: acct ? queue.filter((e) => e.acct === acct && !e.refused).length : 0,
-      lastSentAt: state.lastSentAt,
-      lastError: lastError ?? (refusedCount(acct) ? `${refusedCount(acct)} event(s) the server refused are kept on this computer` : undefined),
+      lastSentAt: acct ? state.sentBy?.[acct]?.lastSentAt : undefined,
+      lastError: (acct && lastErrorAcct === acct ? lastError : undefined) ?? (refusedCount(acct) ? `${refusedCount(acct)} event(s) the server refused are kept on this computer` : undefined),
     }
   }
 
@@ -734,7 +742,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     const entry = { acct, row }
     queue.push(entry)
     st.appendQueue(JSON.stringify(entry) + '\n')
-    recent.push({ row, status: 'pending' })
+    recent.push({ row, status: 'pending', acct })
     if (recent.length > RECENT_CAP) recent = recent.slice(-RECENT_CAP)
     saveRecent()
     if (queue.filter((e) => e.acct === acct && !e.refused).length >= FLUSH_AT) void flush()
@@ -765,9 +773,11 @@ export function createTelemetry(deps: TelemetryDeps) {
     recent = recent.map((r) => (ids.has(r.row.id) && r.status === 'pending' ? { ...r, status: mark } : r))
   }
 
-  function fail(message: string): void {
+  /** `acct`: the account the failed operation ran for (captured when it started, not whoever is signed in now). */
+  function fail(message: string, acct: string): void {
     failures++
     lastError = message
+    lastErrorAcct = acct
     nextAttemptAt = now() + Math.min(FLUSH_INTERVAL_MS * 2 ** (failures - 1), MAX_BACKOFF_MS)
   }
 
@@ -780,7 +790,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     try {
       auth = await deps.auth()
     } catch (e) {
-      fail((e as Error).message || 'offline')
+      fail((e as Error).message || 'offline', acct)
       return
     }
     if (!auth) return
@@ -829,7 +839,7 @@ export function createTelemetry(deps: TelemetryDeps) {
           signal: AbortSignal.timeout(20_000),
         })
       } catch (e) {
-        fail((e as Error).message || 'network error')
+        fail((e as Error).message || 'network error', acct)
         break
       }
       if (single) singles--
@@ -841,6 +851,13 @@ export function createTelemetry(deps: TelemetryDeps) {
         removeIds(ids, 'sent')
         state.sent += ids.size
         state.lastSentAt = new Date(now()).toISOString()
+        const by = (state.sentBy ??= {})
+        for (const e of batch) {
+          if (!ids.has(e.row.id)) continue
+          const mine = (by[e.acct] ??= { sent: 0 })
+          mine.sent++
+          mine.lastSentAt = state.lastSentAt
+        }
         failures = 0
         nextAttemptAt = 0
         lastError = undefined
@@ -858,19 +875,19 @@ export function createTelemetry(deps: TelemetryDeps) {
         candidates.push({ e: batch[0], status: res.status })
         skipped.add(batch[0].row.id)
         // a long streak of refusals since the last acceptance looks like a server-side change, not bad rows
-        if (candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
+        if (candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`, acct); candidates = []; break }
       } else {
-        fail(`server returned ${res.status}`)
+        fail(`server returned ${res.status}`, acct)
         candidates = []
         break
       }
       if (single && singles === 0) {
         // candidates with no acceptance after them stay pending (skipped for the rest of this flush)
-        if (!runAccepted && candidates.length) { fail('server returned 400'); candidates = []; break }
+        if (!runAccepted && candidates.length) { fail('server returned 400', acct); candidates = []; break }
         candidates = []
       }
     }
-    if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`)
+    if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`, acct)
     saveQueue()
     saveState()
     saveRecent()
@@ -904,7 +921,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     if (prev?.usage && !usage) {
       // Withdrawal: discard what was not sent yet, record the withdrawal, send it, then stop.
       queue = queue.filter((e) => e.acct !== acct)
-      recent = recent.map((r) => (r.status === 'pending' ? { ...r, status: 'dropped' } : r))
+      recent = recent.map((r) => (r.status === 'pending' && r.acct === acct ? { ...r, status: 'dropped' } : r))
       saveQueue()
       const row = build('consent.withdrawn', { metadata: meta }, {}, false)
       if (row) enqueue(acct, row)
@@ -927,8 +944,13 @@ export function createTelemetry(deps: TelemetryDeps) {
   async function deleteMyData(): Promise<TelemetryStatus> {
     const acct = currentAcct()
     if (!acct) throw new Error('Sign in to your HumanStudy Hub account first.')
+    // The account must still be the one that asked after every wait: deleting with another account's credentials
+    // would remove that account's data and clear this one's local history.
+    const same = (): void => { if (currentAcct() !== acct) throw new Error('The signed-in account changed. Nothing was deleted; try again.') }
     if (inflight) await inflight.catch(() => undefined)
+    same()
     const auth = await deps.auth()
+    same()
     if (!auth) throw new Error('Your session has ended. Sign in again.')
     if (!auth.userId) throw new Error('Could not identify your account. Sign in again.')
     const res = await deps.fetch(`${auth.supabaseUrl}/rest/v1/desktop_events?owner_id=eq.${encodeURIComponent(auth.userId)}`, {
@@ -938,9 +960,8 @@ export function createTelemetry(deps: TelemetryDeps) {
     })
     if (!res.ok) throw new Error(`HumanStudy Hub could not delete your data (${res.status}). Try again later.`)
     queue = queue.filter((e) => e.acct !== acct)
-    recent = []
-    state.sent = 0
-    state.lastSentAt = undefined
+    recent = recent.filter((r) => r.acct !== acct)
+    if (state.sentBy) delete state.sentBy[acct]
     saveQueue()
     saveRecent()
     saveState()
@@ -953,7 +974,11 @@ export function createTelemetry(deps: TelemetryDeps) {
     flush,
     setConsent,
     deleteMyData,
-    recent: (): TelemetryRecent[] => recent.slice().reverse(),
+    /** Only the signed-in account's rows, never another account's from this computer. */
+    recent: (): TelemetryRecent[] => {
+      const acct = currentAcct()
+      return acct ? recent.filter((r) => r.acct === acct).reverse().map(({ row, status }) => ({ row, status })) : []
+    },
     /** Timer hook: flushes when the backoff allows. */
     tick: (): Promise<void> => flush(),
     sessionId,
@@ -964,3 +989,37 @@ export function createTelemetry(deps: TelemetryDeps) {
 }
 
 export type Telemetry = ReturnType<typeof createTelemetry>
+
+/**
+ * "Download my data" ownership. Threat model (owner decision, review of #213): the app's own renderer is trusted code;
+ * only study artifacts/iframes are untrusted. The goal is that in normal use no account sees another account's data on
+ * a shared computer or after switching accounts (the cloud app is one sandbox per user). So a project's conversations
+ * go into an account's export only if that account explicitly opened or created the project in this run, bound to the
+ * account signed in at that moment; lookups and background refreshes register nothing.
+ */
+export function createProjectOwnership(deps: {
+  /** Hash of the signed-in account, or null. */
+  signedIn(): string | null
+  /** Research consent (registering may add the research id to the project). */
+  consented(): boolean
+  /** The project's research id (may add it), or null when the folder is not a HumanStudy project. */
+  projectId(dir: string): string | null
+}) {
+  const openers = new Map<string, Set<string>>()
+  return {
+    /** The explicit open or create flow only. */
+    opened(dir: string): void {
+      if (!deps.consented()) return
+      const who = deps.signedIn()
+      const id = who ? deps.projectId(dir) : null
+      if (!who || !id) return
+      const set = openers.get(id) ?? new Set<string>()
+      set.add(who)
+      openers.set(id, set)
+    },
+    /** The [id, dir] pairs whose conversations go into `acct`'s export. */
+    exportable(ids: Map<string, string>, acct: string): [string, string][] {
+      return [...ids].filter(([id]) => openers.get(id)?.has(acct) === true)
+    },
+  }
+}

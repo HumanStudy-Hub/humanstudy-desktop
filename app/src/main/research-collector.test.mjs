@@ -14,6 +14,7 @@ async function setup(){
  const root=await mkdtemp(join(temp,'case-')), state={owner:OWNER,allowed:true,offline:false,failObject:false,afterObject:null,objectPosts:0,rejectEvent:null},objects=new Map(),rows=new Map(),events=new Map(),consents=[]
  const auth=async()=>{if(state.offline)throw Error('offline');if(state.missingAuth)return null;return {supabaseUrl:'https://db.test',supabaseKey:'public-test',accessToken:state.owner,userId:state.owner}}
  const fetcher=async(url,init={})=>{
+  state.onPath?.(new URL(url).pathname)
   if(state.offline)throw Error('offline')
   const u=new URL(url),owner=init.headers.Authorization.slice(7),p=u.pathname
   if(p==='/auth/v1/user')return state.authStatus ? new Response(null,{status:state.authStatus}) : Response.json({id:owner})
@@ -230,4 +231,38 @@ test('a server restarted without a visit reports a rejected row under its own vi
  assert.deepEqual(await readdir(join(f.root,'queue',OWNER,'events')), [])
  assert.deepEqual(await readdir(join(f.root,'queue',OWNER,'rejected')), [id + '.json'])
  assert.ok([...f.events.values()].every(row => row.visit_id === VISIT))
+})
+
+test('an upload error belongs to the account the upload ran for; a switch before sending sends nothing', async () => {
+ const f = await setup()
+ // Credentials fail after another account signed in: the error is the first account's, not shown to the other.
+ const failing = f.make({ auth: async () => { f.state.owner = OTHER; throw Error('offline for the first account') } })
+ await failing.flush()
+ assert.equal(failing.error(), undefined, 'the account signed in now does not see it')
+ f.state.owner = OWNER
+ assert.match(failing.error() ?? '', /offline for the first account/)
+ // Credentials are the first account's but the signed-in account changed meanwhile: nothing is sent, no error.
+ f.state.owner = OWNER
+ const switching = f.make({ auth: async () => { const a = { supabaseUrl: 'https://db.test', supabaseKey: 'public-test', accessToken: OWNER, userId: OWNER }; f.state.owner = OTHER; return a } })
+ const before = f.events.size
+ await switching.flush()
+ assert.equal(f.events.size, before)
+ assert.equal(switching.error(), undefined)
+})
+
+test('a switch during identity verification stops every write: no consent, no event, no error', async () => {
+ const f = await setup()
+ const c = f.make()
+ await c.capture({ event_type: 'action.invoke', target: 'saved', view: 'study', metadata: { via: 'pointer' } })
+ const consents = f.consents.length, events = f.events.size
+ // The identity check answers for the first account (its token); another account signs in before any POST.
+ let switched = false
+ f.state.onPath = p => { if (p === '/auth/v1/user' && !switched) { switched = true; f.state.owner = OTHER } }
+ await c.flush()
+ assert.ok(switched, 'the identity check ran')
+ assert.equal(f.consents.length, consents, 'no consent POST')
+ assert.equal(f.events.size, events, 'no event POST')
+ assert.equal(c.error(), undefined)
+ f.state.owner = OWNER
+ assert.equal(c.error(), undefined, 'nothing attributed to the first account either')
 })

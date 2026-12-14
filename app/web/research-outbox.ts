@@ -49,16 +49,28 @@ export function createResearchOutbox(workspace: string, visit: string, initialSc
   let timer: ReturnType<typeof setTimeout> | undefined
   let delay = 1000
 
+  /** Every ended scope is cleaned, whatever the current scope is by then (rapid changes never skip one). */
+  const endedScopes = new Set<string>()
   function setScope(next: string | null) {
     const previous = scope
     scopeRevision++
     scope = next
-    // Withdrawal, sign-out or a different account/agreement ends every earlier scope in this browser
-    // origin, including rows other workspaces left behind. A first grant keeps other workspaces' rows.
-    const ended = next === null || (previous !== null && previous !== next)
-    void (ended ? everything() : entries()).then(async rows => {
-      if (scope === next) await Promise.all(rows.filter(row => row.scope !== next || (ended && row.workspace !== workspace)).map(remove))
-    }).catch(() => undefined)
+    // When a scope ends (withdrawal, sign-out, another account/agreement), that scope's rows go everywhere in this
+    // browser origin, including other workspaces of the same scope. Rows of any other scope (other accounts or
+    // earlier agreements) are not this page's to remove; delivery never sends a row whose scope is not current.
+    if (previous !== null && previous !== next) endedScopes.add(previous)
+    void cleanEnded()
+  }
+
+  /** Removes the rows of every ended scope (but never the current one: A -> B -> A keeps A's rows). */
+  async function cleanEnded(): Promise<void> {
+    if (!endedScopes.size) return
+    const ended = new Set(endedScopes)
+    try {
+      const rows = await everything()
+      await Promise.all(rows.filter(row => ended.has(row.scope) && row.scope !== scope).map(remove))
+      for (const s of ended) if (s !== scope) endedScopes.delete(s)
+    } catch { /* retried on the next scope change */ }
   }
 
   function refresh() {
@@ -67,7 +79,7 @@ export function createResearchOutbox(workspace: string, visit: string, initialSc
     verifying = getScope().then(next => {
       if (revision === scopeRevision) {
         const confirmed = typeof next === 'string' ? next : null
-        // A denied/revoked answer opens an existing store even on a fresh page, to remove old consent data.
+        // A denied/revoked answer ends this page's scope (its rows go); other scopes' rows are left alone.
         setScope(confirmed)
       }
     }).catch(() => undefined).finally(() => {
