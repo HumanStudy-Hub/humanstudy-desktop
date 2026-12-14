@@ -65,7 +65,6 @@ import sys
 import tempfile
 import unicodedata
 import uuid
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -676,51 +675,50 @@ def _link_back(src, dst):
         os.link(str(src), str(dst))
 
 
+KEPT_DIR = Path(".humanstudy") / "tmp" / "kept"
+
+
 def _keep_unique(moved, path):
-    """Keep the moved file under a new unique name next to path (never over an existing file); returns that name."""
-    stem = path.name[:-4] if path.name.endswith(".txt") else path.name
-    for _ in range(5):
-        kept = path.parent / ("%s.kept-%d-%d-%s.txt" % (stem, int(time.time()), os.getpid(), uuid.uuid4().hex[:8]))
-        try:
-            _link_back(moved, kept)   # fails if the name exists: nothing is overwritten
-            os.unlink(str(moved))
-            return kept.name
-        except FileExistsError:
-            continue
-        except OSError:
-            if not (kept.exists() or kept.is_symlink()):
-                os.rename(str(moved), str(kept))   # a folder or a link cannot be hard-linked: move it (unique name)
-                return kept.name
-    raise ArchiveError("could not keep %s under a free name; it is at %s" % (path.name, moved.name))
+    """Keep the moved entry (a file, a folder or a link) in a freshly made private folder under .humanstudy/tmp/kept/
+    (never synced, exported or released; nothing else can be at its name there). Returns its project-relative path."""
+    base = _project() / KEPT_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    _no_links(KEPT_DIR)
+    fresh = Path(tempfile.mkdtemp(prefix="%s-" % path.name.replace("#", "_"), dir=str(base)))
+    target = fresh / path.name
+    os.rename(str(moved), str(target))   # into a new empty folder: the name cannot exist
+    return target.relative_to(_project()).as_posix()
 
 
 def _put_back(moved, path):
-    """Return the moved entry to path if path is free (hard link, which never overwrites; a folder or link by rename
-    when the name is still free), else keep it under a unique .kept- name. Never leaves the .aside- name behind.
-    Returns (how, name) as _take_aside does."""
+    """Return a moved regular file to path by hard link, which never overwrites (FileExistsError if path was taken
+    meanwhile); anything else (a folder, a link, a failed link, a taken name) is kept under .humanstudy/tmp/kept/.
+    Never os.rename onto a name that may exist, and never leaves the .aside- name behind."""
     try:
-        _link_back(moved, path)
-        os.unlink(str(moved))
-        return "kept", None
-    except FileExistsError:
-        pass
+        st = os.lstat(str(moved))
+        if stat.S_ISREG(st.st_mode):
+            _link_back(moved, path)
+            os.unlink(str(moved))
+            return "kept", None
     except OSError:
-        if not (path.exists() or path.is_symlink()):
-            try:
-                os.rename(str(moved), str(path))
-                return "kept", None
-            except OSError:
-                pass
+        pass
     return "renamed", _keep_unique(moved, path)
 
 
 def _take_aside(path, source):
-    """Atomically move whatever is at path to a unique hidden name in the same folder, then decide on the moved file:
-    ('ours', moved) for this archive's export (the caller removes it), ('kept', None) when it is not ours and was put
-    back at path, ('renamed', name) when it is not ours and path was taken meanwhile (kept under a unique name), or
-    ('absent', None). Ownership is decided on the moved file, which nothing else names, so a file written at path
-    in the meantime is never removed. Residual risk: a writer that held path open writes into the moved file; that
-    file is still checked for the marker before it is removed."""
+    """Atomically move a regular file at path to a unique hidden name in the same folder, then decide on the moved
+    file: ('ours', moved) for this archive's export (the caller removes it), ('kept', None) when it is not ours and was
+    put back at path, ('renamed', where) when it is not ours and could not be put back (kept under
+    .humanstudy/tmp/kept/), ('untouched', None) for a folder or link at path, which is never moved, or ('absent', None).
+    Ownership is decided on the moved file, which nothing else names, so a file written at path meanwhile is never
+    removed. Residual risk: a writer that held path open writes into the moved file; that file is still checked for
+    the marker before it is removed."""
+    try:
+        st = os.lstat(str(path))
+    except FileNotFoundError:
+        return "absent", None
+    if not stat.S_ISREG(st.st_mode):
+        return "untouched", None
     moved = path.parent / (".%s.aside-%s.tmp" % (path.name, uuid.uuid4().hex))
     try:
         os.rename(str(path), str(moved))
@@ -734,8 +732,8 @@ def _take_aside(path, source):
 
 def _not_ours(path, how, name):
     if how == "renamed":
-        return ("sourcetext/%s was not written by source_pages.py and its name was taken meanwhile: it is kept as "
-                "sourcetext/%s" % (path.name, name))
+        return ("sourcetext/%s was not written by source_pages.py and could not be put back (its name was taken "
+                "meanwhile): it is kept as %s" % (path.name, name))
     return ("sourcetext/%s was not written by source_pages.py: left untouched, and the archive's confirmed pages are "
             "not exported while it is there (rename it to the next free #second-<k> name)" % path.name)
 

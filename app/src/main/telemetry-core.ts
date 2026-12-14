@@ -445,15 +445,20 @@ export const mayCaptureProgram = (o: { actual: string; root: string; published: 
  *  - `sha256`: the PDF's content hash.
  *  Never an archive of private material (by either path), a study file, or a file SOURCE.json marks private or
  *  researcher-supplied (by path or by content hash). */
+/** check_materials.py OPEN_LICENSE. */
+const OPEN_LICENCE = /^(?:CC-BY(?:-(?:NC|ND|SA))*(?:-[1-4]\.0)?|CC0-1\.0|CC0|PDDL-1\.0|ODC-By-1\.0|ODbL-1\.0|MIT|Apache-2\.0|BSD-[23]-Clause|GPL-[23]\.0(?:-only|-or-later)?|LGPL-[23]\.[01](?:-only|-or-later)?|MPL-2\.0|Unlicense|public-domain)$/i
+
 export function archiveMayBeCollected(o: { rel: string; resolved: string | null; sources?: unknown; sha256?: string }): boolean {
   const rel = o.rel.split('\\').join('/')
   if (!rel || rel.startsWith('/') || /^[A-Za-z]:/.test(rel) || rel.startsWith('//') || /(?:^|\/)\.\.(?:\/|$)/.test(rel)) return false
   if (o.resolved === null) return false
   const real = o.resolved.split('\\').join('/')
   for (const p of [rel, real]) if (PRIVATE_MATERIAL.test(decoded(p)) || STUDY_PACKAGE.test(decoded(p))) return false
-  if (o.sources === undefined) return true
-  if (o.sources === 'invalid' || !o.sources || typeof o.sources !== 'object') return false
-  const files = (o.sources as { files?: unknown }).files
+  // check_materials.py private_paths: sources/researcher/** and sources/private/** (above), every SOURCE.json entry
+  // with licence researcher-supplied or "private": true, and every other file under sources/ (outside sources/open/)
+  // without a recorded open licence (unlicensed_files). The paper outside sources/ follows the same rule as there.
+  if (o.sources !== undefined && (o.sources === 'invalid' || !o.sources || typeof o.sources !== 'object')) return false
+  const files = o.sources === undefined ? [] : (o.sources as { files?: unknown }).files
   if (files !== undefined && !Array.isArray(files)) return false
   // Paths compare as normalised POSIX paths ('.' segments and repeated slashes collapsed), NFC and lower case (a
   // case-insensitive disk opens 'Paper.pdf' as 'paper.pdf'). A path that still holds '..' matches anything.
@@ -462,6 +467,7 @@ export function archiveMayBeCollected(o: { rel: string; resolved: string | null;
     return parts.includes('..') ? null : parts.join('/')
   }
   const mine = new Set([key(rel), key(real)])
+  let openLicence = false
   for (const f of (files as unknown[] | undefined) ?? []) {
     if (!f || typeof f !== 'object') continue
     const e = f as { path?: unknown; sha256?: unknown; private?: unknown; license?: unknown }
@@ -470,22 +476,50 @@ export function archiveMayBeCollected(o: { rel: string; resolved: string | null;
       || (typeof e.sha256 === 'string' && o.sha256 !== undefined && e.sha256.toLowerCase() === o.sha256)
     const licence = typeof e.license === 'string' ? e.license.trim().toLowerCase() : ''
     if (same && (e.private === true || licence === 'researcher-supplied')) return false
+    if (k !== null && k !== undefined && mine.has(k) && OPEN_LICENCE.test(typeof e.license === 'string' ? e.license : '')) openLicence = true
   }
+  const inSources = [...mine].some((p) => p !== null && p.startsWith('sources/') && !p.startsWith('sources/open/') && p !== 'sources/source.json')
+  if (inSources && !openLicence) return false
   return true
 }
 
 /** Whether one file of a source archive belongs to the plan's PDF (sha256 `planSha`): a page file or second reading
  *  must carry exactly one `pdf-sha256: <first 12 of planSha>` in its header (a stale page, read from another PDF,
  *  never does). Anything else fails closed. */
+// source_pages.py parse_page: str.splitlines() line ends, FIELD_RE '^([a-z0-9-]+):\s*(\S.*?)\s*$' (Unicode \s), header
+// = the lines after line 1 up to the first '## ' line; a field given twice, or any other text there, is an error.
+const PY_LINES = /\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]/
+// Python's str.isspace() set (re \s for str patterns): unlike JavaScript's \s it has \x1c-\x1f and \x85, not \ufeff.
+const PY_WS = '\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000'
+const PY_SPACE = `[${PY_WS}]`
+const PY_FIELD = new RegExp(`^([a-z0-9-]+):${PY_SPACE}*([^${PY_WS}].*?)${PY_SPACE}*$`, 'u')
+
+/** A page file's header fields read exactly as source_pages.py reads them, or null when Python would report a header
+ *  error (no title line, a level-1 heading, a field given twice, other text before the first section). */
+export function pageHeaderFields(text: string): Map<string, string> | null {
+  const lines = text.split(PY_LINES)
+  if (!/^#\s+Page\s+\d+\s*·\s*\S+\s*$/u.test(lines[0] ?? '')) return null
+  const fields = new Map<string, string>()
+  for (const line of lines.slice(1)) {
+    if (line.startsWith('## ')) break
+    if (/^#\s/u.test(line)) return null
+    const m = PY_FIELD.exec(line)
+    if (m) {
+      if (fields.has(m[1])) return null
+      fields.set(m[1], m[2])
+    } else if (line.replace(new RegExp(PY_SPACE, 'gu'), '') !== '') return null
+  }
+  return fields
+}
+
 export function archiveFileMatches(rel: string, text: string, planSha: string): boolean {
   if (!/^[0-9a-f]{64}$/.test(planSha)) return false
   const name = rel.split('/').pop() ?? ''
   // Only page files and second readings: plan.json and index.json are rebuilt summaries that can name sections and
   // pages of an earlier PDF, so they are never collected.
   if (!/^page-\d{3,}(?:\.second)?\.md$/.test(name)) return false
-  const header = text.split('\n## ', 1)[0]
-  const tags = [...header.matchAll(/^pdf-sha256:[ \t]*(\S+)[ \t]*\r?$/gm)].map((m) => m[1])
-  return tags.length === 1 && tags[0] === planSha.slice(0, 12)
+  const fields = pageHeaderFields(text)
+  return fields !== null && fields.get('pdf-sha256') === planSha.slice(0, 12)
 }
 
 /** Whether research capture may collect a project file. Never: run outputs (artifacts/simulations/, runs/) of a

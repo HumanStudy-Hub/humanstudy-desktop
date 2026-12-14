@@ -573,6 +573,10 @@ class ExportSafety(unittest.TestCase):
         self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
         self.assertTrue(self.export.exists())
 
+    def kept(self):
+        base = Path(".humanstudy/tmp/kept")
+        return [p for p in base.rglob("*") if p.is_file()] if base.is_dir() else []
+
     def test_a_file_taking_the_name_meanwhile_is_kept(self):
         Path("sourcetext").mkdir(exist_ok=True)
         self.export.write_text("format v3\np2 | x | text | a reader's reading\n", "utf-8")
@@ -586,12 +590,13 @@ class ExportSafety(unittest.TestCase):
             problem = sp.clear_readings("paper")
         finally:
             sp._link_back = real
-        self.assertIn("kept as", problem)
-        kept = [p for p in Path("sourcetext").iterdir() if ".kept-" in p.name]
+        self.assertIn("kept as .humanstudy/tmp/kept/", problem)
+        kept = self.kept()
         self.assertEqual(len(kept), 1)
         self.assertIn("a reader's reading", kept[0].read_text("utf-8"))
         self.assertIn("written meanwhile", self.export.read_text("utf-8"))
-        self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name])
+        self.assertEqual([p.name for p in Path("sourcetext").iterdir() if p.is_file()], ["paper#second-9.txt"],
+                         "no backup or .aside- file in sourcetext/ (it would reach the checks and releases)")
 
     def test_kept_names_never_collide(self):
         Path("sourcetext").mkdir(exist_ok=True)
@@ -607,16 +612,21 @@ class ExportSafety(unittest.TestCase):
                 self.assertIn("kept as", sp.clear_readings("paper"))
         finally:
             sp._link_back = real
-        kept = sorted(p.read_text("utf-8") for p in Path("sourcetext").iterdir() if ".kept-" in p.name)
-        self.assertEqual(len(kept), 3)
-        self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name])
+        self.assertEqual(sorted(p.read_text("utf-8")[-9:-1] for p in self.kept()), ["reader 0", "reader 1", "reader 2"])
+        self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name or ".kept-" in p.name])
 
-    def test_a_folder_at_the_export_name_is_put_back(self):
+    def test_a_folder_or_link_at_the_export_name_is_never_moved(self):
         self.export.mkdir(parents=True)
         (self.export / "inside.txt").write_text("x", "utf-8")
         self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
-        self.assertTrue(self.export.is_dir())
         self.assertTrue((self.export / "inside.txt").exists())
+        self.export.joinpath("inside.txt").unlink()
+        self.export.rmdir()
+        Path("elsewhere.txt").write_text("format v3\n# hs-archive-export v1 source=paper pdf=%s\n" % SHA, "utf-8")
+        os.symlink(os.path.abspath("elsewhere.txt"), str(self.export))
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        self.assertTrue(self.export.is_symlink())
+        self.assertTrue(Path("elsewhere.txt").exists())
         self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name])
 
     def test_crlf_marker_is_ours_and_export_is_lf(self):

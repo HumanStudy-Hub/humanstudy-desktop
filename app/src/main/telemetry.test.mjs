@@ -1278,8 +1278,14 @@ await test('movement and keystroke streams are rejected while semantic actions r
 await test('a source archive is collected only when its plan names a resolved project PDF that is not private material', () => {
   const { archiveMayBeCollected: ok } = core
   const sha = 'a'.repeat(64)
-  for (const [rel, resolved] of [['paper.pdf', 'paper.pdf'], ['sources/supplement.pdf', 'sources/supplement.pdf'], ['sources/papers/smith 2001.pdf', 'sources/papers/smith 2001.pdf']])
+  for (const [rel, resolved] of [['paper.pdf', 'paper.pdf'], ['sources/open/supplement.pdf', 'sources/open/supplement.pdf'], ['papers/smith 2001.pdf', 'papers/smith 2001.pdf']])
     assert.equal(ok({ rel, resolved, sha256: sha }), true, rel)
+  // check_materials.py unlicensed_files: a file elsewhere under sources/ needs a recorded open licence
+  assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf' }), false, 'unlicensed supplement')
+  assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/supplement.pdf', license: 'unknown' }] } }), false)
+  assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/supplement.pdf', license: 'CC-BY-4.0' }] } }), true)
+  assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/other.pdf', license: 'CC-BY-4.0' }] } }), false)
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', license: 'unknown' }] } }), true, 'the paper outside sources/, as check_materials does')
   // plan path strings that are not plain project-relative paths
   for (const rel of ['/Users/me/paper.pdf', 'C:/Users/me/paper.pdf', 'C:\\Users\\me\\paper.pdf', '//server/share/p.pdf', '../outside.pdf', 'a/../../b.pdf', ''])
     assert.equal(ok({ rel, resolved: 'paper.pdf' }), false, rel)
@@ -1301,9 +1307,9 @@ await test('a source archive is collected only when its plan names a resolved pr
   assert.equal(ok({ rel: 'café.pdf', resolved: 'café.pdf', sources: { files: [{ path: 'cafe\u0301.pdf', private: true }] } }), false)
   assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'x.pdf', sha256: sha.toUpperCase(), private: true }] } }), false)
   // POSIX-normalised: '.' segments and repeated slashes collapse; a '..' path matches anything (fails closed)
-  for (const path of ['sources/./paper.pdf', 'sources//paper.pdf', './sources/././/paper.pdf', 'Sources/Paper.pdf', 'x/../y.pdf'])
-    assert.equal(ok({ rel: 'sources/paper.pdf', resolved: 'sources/paper.pdf', sources: { files: [{ path, private: true }] } }), false, path)
-  assert.equal(ok({ rel: 'sources/paper.pdf', resolved: 'sources/paper.pdf', sources: { files: [{ path: 'sources/other.pdf', private: true }] } }), true)
+  for (const path of ['sources/open/./paper.pdf', 'sources/open//paper.pdf', './sources/open/././/paper.pdf', 'Sources/Open/Paper.pdf', 'x/../y.pdf'])
+    assert.equal(ok({ rel: 'sources/open/paper.pdf', resolved: 'sources/open/paper.pdf', sources: { files: [{ path, private: true }] } }), false, path)
+  assert.equal(ok({ rel: 'sources/open/paper.pdf', resolved: 'sources/open/paper.pdf', sources: { files: [{ path: 'sources/open/other.pdf', private: true }] } }), true)
 })
 
 await test('a source-archive file is collected only when it belongs to the plan\'s PDF', () => {
@@ -1318,6 +1324,13 @@ await test('a source-archive file is collected only when it belongs to the plan\
   assert.equal(m('sourcetext/pages/paper/plan.json', JSON.stringify({ pdf_sha256: sha }), sha), false, 'plan.json is never collected')
   assert.equal(m('sourcetext/pages/paper/index.json', JSON.stringify({ pdf_sha256: sha }), sha), false, 'index.json is never collected')
   assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)).split('\n').join('\r\n'), sha), true, 'CRLF page')
+  // read as source_pages.py reads it: an NBSP after the colon still makes a field, so a stale tag plus a valid one is
+  // a field given twice (rejected), and a BOM is not whitespace there
+  const twice = `# Page 2 · paper\npdf-sha256:\u00a0${other.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\nread: image\n\n## S [image-read]\nx\n`
+  assert.equal(m('sourcetext/pages/paper/page-002.md', twice, sha), false, 'NBSP duplicate')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\npdf-sha256: \ufeff${sha.slice(0, 12)}\n`, sha), false, 'BOM')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\nstray words\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'other text in the header')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\u2028pdf-sha256: ${other.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'U+2028 line end')
   assert.equal(m('sourcetext/pages/paper/index.json', JSON.stringify({ pdf_sha256: other }), sha), false)
   assert.equal(m('sourcetext/pages/paper/index.json', '{broken', sha), false)
   assert.equal(m('sourcetext/pages/paper/notes.md', '', sha), false)
