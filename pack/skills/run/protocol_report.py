@@ -29,6 +29,8 @@ def _num(v) -> str:
 
 
 UNSIGNED = {"phi", "cramers_v"}   # no direction to compare
+INCONSISTENT = __import__("re").compile(r"inconsisten|implausib|duplicat|mismatch|contradict|does not add up"
+                                        r"|typo\w*\s+in\s+(?:the\s+)?(?:printed\s+)?(?:number|value|column|cell|table|statistic)", __import__("re").I)
 
 
 def human_side(e: dict, metric: str | None = None) -> tuple[float | None, str, str | None]:
@@ -53,8 +55,10 @@ def human_side(e: dict, metric: str | None = None) -> tuple[float | None, str, s
 
 
 def ai_side(block: dict | None) -> tuple[float | None, str]:
-    if not block or block.get("status") != "computed" or not isinstance(block.get("value"), (int, float)):
-        return None, (block or {}).get("reason") or (block or {}).get("status") or "not computed"
+    if not block:   # no AI result for this effect: the cause is not known here
+        return None, "not available"
+    if block.get("status") != "computed" or not isinstance(block.get("value"), (int, float)):
+        return None, block.get("reason") or block.get("status") or "not available"
     cells = block.get("cells") or {}
     parts = []
     for name, c in cells.items():
@@ -93,10 +97,24 @@ def rows(protocol: dict, effects: dict) -> list[dict]:
         # Like with like only (review 2, S8): an odds ratio or a d is never read by sign against a difference.
         comparable = hmetric is not None and hmetric == block.get("metric") and hmetric not in UNSIGNED
         same = None if h is None or a is None or not directional or not comparable or h == 0 else (a > 0) == (h > 0) and a != 0
-        why = None if same is not None else ("different metric" if h is not None and a is not None and not comparable else None)
+        # Why a comparison was skipped, only as established here (never guessed): the words follow these codes.
+        skip = None if same is not None else (
+            "no_human" if h is None else "no_ai" if a is None
+            else "metric_differs" if isinstance(hmetric, str) and hmetric.strip() and isinstance(block.get("metric"), str)
+                and block["metric"].strip() and hmetric != block["metric"]
+            else "metric_unknown" if not (isinstance(hmetric, str) and hmetric.strip())
+            else "no_direction_claimed" if e.get("direction_claimed") is False
+            else "unsigned" if hmetric in UNSIGNED or block.get("metric") in UNSIGNED
+            # `suspect` marks a printed value the checks found implausible (hsenv checks.py); say "inconsistent" only
+            # when its own note says so, else a neutral "flagged by the checks".
+            else "inconsistent" if e.get("suspect") and INCONSISTENT.search(str(e.get("suspect")))
+            else "flagged" if e.get("suspect") or e.get("direction_unresolved")
+            else "zero_human" if h == 0 else "other")
+        # "different metric" only when both sides state a metric and they differ (an unsigned or unstated metric is not).
+        why = "different metric" if skip == "metric_differs" else None
         out.append({"effect": e.get("id"), "metric": block.get("metric") or (e.get("compute") or {}).get("op"),
                     "human_metric": hmetric, "human": h, "human_from": hwhy, "ai": a, "ai_from": awhy,
-                    "same_direction": same, "not_compared": why,
+                    "same_direction": same, "not_compared": why, "skip": skip,
                     "cites": citations((e.get("reported") or {}).get("cite")),
                     "page": None})
     return out
@@ -177,10 +195,24 @@ TEXT = {
         "not_compared": "not compared", "different": "not compared (measured differently)",
         "note": "Each value is the difference between the two conditions compared (a difference in proportions or in means). The people column is the paper's printed numbers; the AI column comes from this run.",
         "prop": "difference in proportions", "mean": "difference in means", "diff": "difference",
-        "vs": "vs", "mean_word": "mean", "no_number": "the paper prints no comparable number", "not_computed": "not computed",
+        "vs": "vs", "mean_word": "mean", "not_available": "not available", "no_number": "the paper prints no comparable number", "not_computed": "not computed",
         "tech": "Technical details", "what_ran": "What ran", "scores": "Scores",
         "how_many": "exactly the approved number per condition: participants the study excludes are scored by its rules and not replaced, so the run stays within its approved model use",
         "baseline": "the random baseline the scores compare against was played without a model and is kept inside this run folder",
+        "findings": "What this run found",
+        "mark_no_human": "not compared (the paper prints no comparable number)", "mark_no_ai": "not available (see Technical details)",
+        "f_same": "{name}: the AI participants differed in the same direction as the people in the paper.",
+        "f_opposite": "{name}: the AI participants differed in the opposite direction from the people in the paper.",
+        "f_nodiff": "{name}: the AI participants showed no difference between the conditions.",
+        "f_no_human": "{name}: not compared, because the paper prints no comparable number.",
+        "f_no_ai": "{name}: not compared; the AI result is not available (see Technical details).",
+        "f_metric": "{name}: not compared, because the paper and this run measure it differently.",
+        "f_no_claim": "{name}: not compared, because the study does not claim a direction for it.",
+        "f_unsigned": "{name}: not compared in direction, because this measure has no direction.",
+        "f_flagged": "{name}: not compared; flagged by the checks (see Technical details).",
+        "f_inconsistent": "{name}: not compared, because the paper's printed numbers for this effect look inconsistent.",
+        "f_zero_human": "{name}: not compared in direction, because the paper's difference is zero.",
+        "f_other": "{name}: not compared (see Technical details).",
     },
     "zh": {
         "banner": "AI 参与者的模拟实验——不是真人数据。这是与论文印出数字的比较，不是排行榜。",
@@ -202,10 +234,24 @@ TEXT = {
         "not_compared": "未比较", "different": "未比较（测量方式不同）",
         "note": "每个数值都是两个条件之间的差（比例之差或均值之差）。人类一栏是论文印出的数字；AI 一栏来自本次运行。",
         "prop": "比例之差", "mean": "均值之差", "diff": "差值",
-        "vs": "对", "mean_word": "均值", "no_number": "论文没有印出可比较的数字", "not_computed": "未能计算",
+        "vs": "对", "mean_word": "均值", "not_available": "无可用结果", "no_number": "论文没有印出可比较的数字", "not_computed": "未能计算",
         "tech": "技术细节", "what_ran": "运行内容", "scores": "评分",
         "how_many": "每个条件正好是批准的人数：研究排除的参与者按研究规则计分、不补人，因此运行不会超出批准的模型用量",
         "baseline": "评分对照的随机基线不用模型生成，保存在本次运行文件夹内",
+        "findings": "本次运行的发现",
+        "mark_no_human": "未比较（论文没有印出可比较的数字）", "mark_no_ai": "无可用结果（见技术细节）",
+        "f_same": "{name}：AI 参与者的差异方向与论文中的人相同。",
+        "f_opposite": "{name}：AI 参与者的差异方向与论文中的人相反。",
+        "f_nodiff": "{name}：AI 参与者在各条件之间没有差异。",
+        "f_no_human": "{name}：未比较，因为论文没有印出可比较的数字。",
+        "f_no_ai": "{name}：未比较；没有可用的 AI 结果（见技术细节）。",
+        "f_metric": "{name}：未比较，因为论文和本次运行的测量方式不同。",
+        "f_no_claim": "{name}：未比较，因为研究没有为它声明方向。",
+        "f_unsigned": "{name}：未比较方向，因为这种测量没有方向。",
+        "f_flagged": "{name}：未比较；被检查标记（见技术细节）。",
+        "f_inconsistent": "{name}：未比较，因为论文为这项结果印出的数字看起来不一致。",
+        "f_zero_human": "{name}：未比较方向，因为论文中的差值为零。",
+        "f_other": "{name}：未比较（见技术细节）。",
     },
 }
 
@@ -272,25 +318,97 @@ REWARD_NAMES = {
     "en": {"significance_match": "Significance agreement", "direction_match": "Direction agreement",
            "effect_gap": "Size of the difference", "within_human_range": "Within the human range",
            "human_noise_score": "Closeness given human variation", "spread_check": "Spread of answers",
-           "validity": "Valid answers", "loglik": "Fit to individual human answers"},
+           "validity": "Completed, not excluded", "loglik": "Fit to individual human answers"},
     "zh": {"significance_match": "显著性一致", "direction_match": "方向一致", "effect_gap": "差异大小",
            "within_human_range": "在人类范围内", "human_noise_score": "考虑人类波动的接近程度",
-           "spread_check": "回答的离散程度", "validity": "有效回答", "loglik": "与个体人类回答的拟合"},
+           "spread_check": "回答的离散程度", "validity": "完成且未被排除", "loglik": "与个体人类回答的拟合"},
 }
 STATUS = {"en": {"scored": "scored", "not_computable": "not computable", "agent_side_failed": "not computable on the AI side"},
           "zh": {"scored": "已计分", "not_computable": "无法计算", "agent_side_failed": "AI 一侧无法计算"}}
 
 
+# What each score measures, in one line (the reader's question, not the engine's).
+REWARD_MEANING = {
+    "en": {"significance_match": "Whether the AI participants show a reliable difference where the paper did.",
+           "direction_match": "Whether the AI participants differ in the same direction as the people in the paper.",
+           "effect_gap": "How far the AI difference is from the paper's difference.",
+           "within_human_range": "Whether the AI result lies within the range the paper's numbers allow.",
+           "human_noise_score": "How close the AI result is, allowing for the variation among people.",
+           "spread_check": "Whether the AI answers vary as much as people's answers did.",
+           "validity": "The share of AI participants who completed the study and were not excluded by its rules.",
+           "loglik": "How well the AI participants predict each person's own answers."},
+    "zh": {"significance_match": "论文中有可靠差异的地方，AI 参与者是否也有。",
+           "direction_match": "AI 参与者的差异方向是否与论文中的人相同。",
+           "effect_gap": "AI 的差异与论文的差异相差多少。",
+           "within_human_range": "AI 的结果是否落在论文数字允许的范围内。",
+           "human_noise_score": "考虑到人与人之间的波动，AI 的结果有多接近。",
+           "spread_check": "AI 回答的离散程度是否与人的回答相当。",
+           "validity": "完成研究且未被研究规则排除的 AI 参与者所占的比例。",
+           "loglik": "AI 参与者能多好地预测每个人自己的回答。"},
+}
+
+# The engine's reasons for a score it could not compute, in plain words (first match wins; the raw reason stays under
+# "Engine codes"). The words say why, never more than the engine said.
+PLAIN_REASONS = [
+    ("needs individual human data", {
+        "en": "Each person's answers from the original study are not available here, so this score cannot be computed.",
+        "zh": "这里没有原研究中每个人的回答，所以无法计算这一项。"}),
+    ("no printed human sd", {
+        "en": "The paper does not print how much people's answers varied (the SD).",
+        "zh": "论文没有印出人的回答的离散程度（标准差）。"}),
+    ("no human value", {"en": "The paper prints no comparable number for this result.", "zh": "论文没有为这项结果印出可比较的数字。"}),
+    ("no human direction", {"en": "The paper does not say in which direction this result went.", "zh": "论文没有说明这项结果的方向。"}),
+    ("no baseline", {"en": "The random comparison run was not available.", "zh": "没有可用的随机对照运行。"}),
+    ("uninformative without a floor", {
+        "en": "The paper's own result is too uncertain to compare against.", "zh": "论文本身的结果不确定性太大，无法用来比较。"}),
+    ("human side alone", {
+        "en": "The paper's own result is too uncertain to compare against.", "zh": "论文本身的结果不确定性太大，无法用来比较。"}),
+    ("no planned agent n", {
+        "en": "The paper does not print its group sizes, so the expected variation cannot be estimated.",
+        "zh": "论文没有印出各组人数，无法估计预期的波动。"}),
+    ("agent_side_failed", {
+        "en": "The AI participants' answers for this result could not be analysed.", "zh": "这项结果中 AI 参与者的回答无法分析。"}),
+    ("no agent", {"en": "There were no usable AI answers for this result.", "zh": "这项结果没有可用的 AI 回答。"}),
+    ("no comparable arm", {
+        "en": "No condition had enough varied answers to compare.", "zh": "没有任何条件有足够且有变化的回答可以比较。"}),
+    ("has no sign", {"en": "This kind of measure has no direction to compare.", "zh": "这类测量没有可比较的方向。"}),
+    ("analysed agent n", {
+        "en": "Too few AI answers remained after the study's exclusions.", "zh": "按研究规则排除后，剩下的 AI 回答太少。"}),
+]
+
+
+def plain_reason(reason: str, lang: str = "en") -> str:
+    low = str(reason or "").lower()
+    for key, words in PLAIN_REASONS:
+        if key in low:
+            return words[lang_of(lang)]
+    return "The engine could not compute this score for the reason under Engine codes." if lang_of(lang) == "en" \
+        else "引擎无法计算这一项，原因见“引擎代码”。"
+
+
+CARD = {
+    "en": {"title": "How closely the AI matched the paper", "lead": "Each score compares this run with the paper's printed numbers.",
+           "computed": "{a} of {n} results scored", "nc_title": "Could not be computed", "codes": "Engine codes",
+           "score": "Score", "result": "Result", "basis": "Based on"},
+    "zh": {"title": "AI 与论文的接近程度", "lead": "每一项都把本次运行与论文印出的数字比较。",
+           "computed": "{n} 项结果中有 {a} 项计分", "nc_title": "无法计算的项", "codes": "引擎代码",
+           "score": "评分项", "result": "结果", "basis": "依据"},
+}
+
+
 def scores_card(run: dict, rewards: dict | None, partial: bool = False, lang: str = "en") -> str:
-    """The engine's scores (hsenv.score.summarize, as run_study writes them in run.json evaluation.rewards): each
-    reward's value and verdict with its labels (offline_report, official or not, a verdict on an unverified human
-    n, the intention-to-treat flags, the view) and why items were not computable. Nothing is recomputed here."""
-    X = TECH[lang_of(lang)]
+    """The engine's scores (hsenv.score.summarize, as run_study writes them in run.json evaluation.rewards), in plain
+    words: the scores that were computed, with what each measures and its verdict (only on a strict official run);
+    the scores that could not be computed, with the reason in plain words; every engine code, raw reason and label
+    (offline_report, official or not, unverified human n, intention-to-treat, view) under a collapsed "Engine codes".
+    Nothing is recomputed here."""
+    L = lang_of(lang)
+    X, C = TECH[L], CARD[L]
     ev = (run.get("evaluation") or {})
     summary = ev.get("rewards")
     if not isinstance(summary, dict):
         why = summary if isinstance(summary, str) else X["none"]
-        return f'<div class="hs-card"><h2 class="hs-h2">{X["scores"]}</h2><p class="hs-sub">{_esc(why)}</p></div>'
+        return f'<div class="hs-card"><h2 class="hs-h2">{_esc(C["title"])}</h2><p class="hs-sub">{_esc(why)}</p></div>'
     plan = ev.get("plan") or {}
     basis = plan.get("human_n_basis") or {}
     # "official" only on the strict definition: official plan, verified human n, complete run (UX re-check).
@@ -298,40 +416,50 @@ def scores_card(run: dict, rewards: dict | None, partial: bool = False, lang: st
     head = [X["official"] if strict else X["unofficial"]]
     if plan.get("n_unverified_arms"):
         head.append(X["unverified"] % ", ".join(map(str, plan["n_unverified_arms"])))
-    basis_line = (f'<p><code class="hs-code">{_esc(X["code"])}: {_esc(X["basis"] + ", ".join(f"{k} {v}" for k, v in sorted(basis.items())))}</code></p>'
-                  if basis else "")
-    trs = []
+    trs, missing, codes = [], [], []
     for rid, r in summary.items():
         if not isinstance(r, dict):
             continue
-        value = X["nc"] if r.get("value") is None else _num(r.get("value"))
-        verdict = (X["no_verdict_partial"] if partial else X["no_verdict"] if r.get("passed") is None or not strict
-                   else X["passed"] if r.get("passed") else X["not_passed"])
-        flags = [x for x in (
-            X["scope"], X["official_flag"] if strict else X["unofficial_flag"],
-            X["itt_unchecked"] if r.get("itt_unchecked") else None,
-            X["itt_na"] if r.get("itt_not_applicable") else None,
-            ) if x]
-        reasons = r.get("reasons") or {}
-        nc = r.get("not_computable") or 0
-        why = "; ".join(f"{k} ({n})" for k, n in reasons.items()) if reasons else ""
-        L = lang_of(lang)
         base = rid.rsplit("-", 1)[0]
         name = REWARD_NAMES[L].get(base, base.replace("_", " "))
+        meaning = REWARD_MEANING[L].get(base, "")
+        reasons = r.get("reasons") or {}
+        nc = int(r.get("not_computable") or 0)
+        scored = r.get("n_scored")
+        verdict = (X["no_verdict_partial"] if partial else X["no_verdict"] if r.get("passed") is None or not strict
+                   else X["passed"] if r.get("passed") else X["not_passed"])
+        flags = [x for x in (X["scope"], X["official_flag"] if strict else X["unofficial_flag"],
+                             X["itt_unchecked"] if r.get("itt_unchecked") else None,
+                             X["itt_na"] if r.get("itt_not_applicable") else None) if x]
+        raw_why = "; ".join(f"{k} ({n})" for k, n in reasons.items()) if reasons else ""
         status = STATUS[L].get(str(r.get("status") or ""), str(r.get("status") or ""))
-        trs.append(f'<tr><td><b>{_esc(name)}</b><br><span class="hs-sub">{_esc(status)}</span>'
-                   f'<br><code class="hs-code">{_esc(X["code"])}: {_esc(rid)}</code></td>'
-                   f'<td>{value}<br><span class="hs-sub">{verdict}</span></td>'
-                   f'<td>{_esc(X["scored"].format(a=r.get("n_scored") if r.get("n_scored") is not None else "—", b=nc))}'
-                   f'{"<br><code class=hs-code>" + _esc(X["reason"]) + ": " + _esc(why) + "</code>" if why else ""}</td>'
-                   f'<td><span class="hs-sub">{_esc(" · ".join(flags))}</span></td></tr>')
+        codes.append(f'<li><code class="hs-code">{_esc(X["code"])}: {_esc(rid)}</code> · {_esc(status)} · {_esc(verdict)}'
+                     f' · {_esc(X["scored"].format(a=scored if scored is not None else "—", b=nc))}'
+                     f'{"<br><code class=hs-code>" + _esc(X["reason"]) + ": " + _esc(raw_why) + "</code>" if raw_why else ""}'
+                     f'<br><span class="hs-sub">{_esc(" · ".join(flags))}</span></li>')
+        plain = sorted({plain_reason(k, L) for k in reasons}) if reasons else []
+        if r.get("value") is None:
+            missing.append(f'<li><b>{_esc(name)}</b> — {_esc(" ".join(plain) or plain_reason(str(r.get("status") or ""), L))}</li>')
+            continue
+        items = C["computed"].format(a=scored, n=scored + nc) + "." if isinstance(scored, int) else ""
+        note = (" " + " ".join(plain)) if nc and plain else ""
+        shown_verdict = verdict if strict or partial else ""
+        trs.append(f'<tr><td><b>{_esc(name)}</b><br><span class="hs-sub">{_esc(meaning)}</span></td>'
+                   f'<td>{_num(r.get("value"))}{"<br><span class=hs-sub>" + _esc(shown_verdict) + "</span>" if shown_verdict else ""}</td>'
+                   f'<td><span class="hs-sub">{_esc((items + note).strip())}</span></td></tr>')
     text = ev.get("text_report")
     pre = (f'<details><summary class="hs-sub" data-hs-control="reward-details" data-hs-action="toggle" data-hs-kind="boolean">{X["text"]}</summary><pre>{_esc(chr(10).join(map(str, text)))}</pre></details>'
            if isinstance(text, list) and text and strict else "")   # its lines carry passed=…: only on a strict official run
-    return (f'<div class="hs-card"><h2 class="hs-h2">{X["scores"]} — {_esc(X["scope"])}</h2>'
-            f'<p class="hs-sub">{_esc("; ".join(head))}</p>{basis_line}'
-            f'<table class="hs-results"><thead><tr><th>{X["reward"]}</th><th>{X["value"]}</th><th>{X["items"]}</th><th>{X["labels"]}</th></tr></thead><tbody>'
-            + "".join(trs) + f'</tbody></table>{pre}</div>')
+    basis_line = (f'<p><code class="hs-code">{_esc(X["code"])}: {_esc(X["basis"] + ", ".join(f"{k} {v}" for k, v in sorted(basis.items())))}</code></p>'
+                  if basis else "")
+    table = (f'<table class="hs-results"><thead><tr><th>{C["score"]}</th><th>{X["value"]}</th><th>{C["basis"]}</th></tr></thead><tbody>'
+             + "".join(trs) + '</tbody></table>') if trs else ""
+    nc_block = (f'<h3 class="hs-h3">{_esc(C["nc_title"])}</h3><ul class="hs-sub">' + "".join(missing) + '</ul>') if missing else ""
+    engine = (f'<details><summary class="hs-sub" data-hs-control="engine-codes" data-hs-action="toggle" data-hs-kind="boolean">{_esc(C["codes"])}</summary>'
+              f'<p class="hs-sub">{_esc(X["scores"])} — {_esc(X["scope"])}. {_esc("; ".join(head))}</p>{basis_line}<ul>' + "".join(codes) + f'</ul>{pre}</details>')
+    return (f'<div class="hs-card"><h2 class="hs-h2">{_esc(C["title"])}</h2>'
+            f'<p class="hs-sub">{_esc(C["lead"])} {_esc(TEXT[L]["official"] if strict else TEXT[L]["unofficial"])}</p>'
+            f'{table}{nc_block}{engine}</div>')
 
 
 def _plain_metric(metric, T) -> str:
@@ -340,7 +468,8 @@ def _plain_metric(metric, T) -> str:
 
 def _plain_from(text: str, T) -> str:
     return text.replace(" vs ", " %s " % T["vs"]).replace(" mean ", " %s " % T["mean_word"]) \
-        .replace("the paper prints no comparable number", T["no_number"]).replace("not computed", T["not_computed"])
+        .replace("the paper prints no comparable number", T["no_number"]).replace("not computed", T["not_computed"]) \
+        .replace("not available", T["not_available"])
 
 
 def page(protocol: dict, run: dict, table: list[dict], rewards: dict | None, partial: bool = False, lang: str = "en") -> str:
@@ -352,7 +481,8 @@ def page(protocol: dict, run: dict, table: list[dict], rewards: dict | None, par
               if isinstance(e, dict)}
     trs = []
     for r in table:
-        mark = ((T["different"] if r["not_compared"] else T["not_compared"]) if r["same_direction"] is None
+        mark = ((T["different"] if r["not_compared"] else T["mark_no_human"] if r.get("skip") == "no_human"
+                 else T["mark_no_ai"] if r.get("skip") == "no_ai" else T["not_compared"]) if r["same_direction"] is None
                 else T["same"] if r["same_direction"] else T["nodiff"] if r["ai"] == 0 else T["opposite"])
         page_ = f' data-page="{r["page"]}"' if isinstance(r["page"], int) else ""
         refs = []
@@ -372,6 +502,18 @@ def page(protocol: dict, run: dict, table: list[dict], rewards: dict | None, par
             f'<td>{_num(r["human"])}<br><span class="hs-sub">{html.escape(_plain_from(r["human_from"], T))}</span> {references}</td>'
             f'<td>{_num(r["ai"])}<br><span class="hs-sub">{html.escape(_plain_from(r["ai_from"], T))}</span></td>'
             f'<td>{mark}</td></tr>')
+    findings = []
+    for r in table:
+        name = labels.get(r["effect"]) or str(r["effect"]).replace("_", " ")
+        if r["same_direction"] is True:
+            key = "f_same"
+        elif r["same_direction"] is False:
+            key = "f_nodiff" if r["ai"] == 0 else "f_opposite"
+        else:
+            key = {"no_human": "f_no_human", "no_ai": "f_no_ai", "metric_differs": "f_metric", "metric_unknown": "f_other", "inconsistent": "f_inconsistent", "no_direction_claimed": "f_no_claim",
+                   "unsigned": "f_unsigned", "flagged": "f_flagged", "zero_human": "f_zero_human"}.get(r.get("skip") or "", "f_other")
+        findings.append("<li>" + html.escape(T[key].format(name=name)) + "</li>")
+    finding_block = (f'<div class="hs-card"><h2 class="hs-h2">{html.escape(T["findings"])}</h2><ul>' + "".join(findings) + "</ul></div>") if findings else ""
     rew = scores_card(run, rewards, partial, L)
     p = run.get("participants") or {}
     f = run.get("f") or {}
@@ -416,6 +558,7 @@ details pre {{ white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; 
 <h1>{html.escape(title)}</h1>
 <p class="hs-sub">{html.escape(paragraph(table, run, partial, L))}</p>
 {('<p class="hs-sub">' + html.escape(("参与者：" if L == "zh" else "Participants: ") + who["summary"]) + '</p>') if who.get("summary") else ''}
+{finding_block}
 <div class="hs-card">
 <table class="hs-results">
 <thead><tr><th>{T["col_what"]}</th><th>{T["col_people"]}</th><th>{T["col_ai"]}</th><th>{T["col_dir"]}</th></tr></thead>

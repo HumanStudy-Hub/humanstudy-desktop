@@ -32,7 +32,9 @@ export type OriginalTextReason = 'download' | 'file' | 'wrong-file' | 'changed-o
 export interface OriginalTextNeed { need: OriginalTextReason; title: string; format: string; screens: number }
 
 /** A participant group that protocol.json marks as not runnable, with the reason it gives. */
-export interface BlockedArm { id: string; why: string }
+export interface BlockedArm { id: string; why: string; /** The arm's label in protocol.json (what researchers read). */ label?: string }
+/** One participant group of protocol.json, as researchers read it: its label, and why it cannot run when it cannot. */
+export interface ProtocolArm { id: string; label: string; runnable: boolean; why?: string }
 
 export type PackageProblem =
   | { file: 'study.json' | 'protocol.json'; kind: 'scientific'; check: string; reason: string; text?: OriginalTextNeed; arms?: BlockedArm[] }
@@ -60,7 +62,7 @@ export interface PackageReadiness {
    *  bundled engine's checks, its runnable arms (the conditions of a protocol run) and the measured model
    *  budget a run is sized with (shared/run-limits protocolRunLimits). It never makes the
    *  package ready; `ready` above is the package route alone. */
-  protocol?: { ready: boolean; problems: PackageProblem[]; arms?: string[]; budget?: ProtocolBudget }
+  protocol?: { ready: boolean; problems: PackageProblem[]; arms?: string[]; armList?: ProtocolArm[]; /** Arms past armList's bound, by kind. */ runnableMore?: number; blockedMore?: number; budget?: ProtocolBudget }
   ready: boolean
   /** The package checked (the ready one, else the most complete one). */
   slug: string | null
