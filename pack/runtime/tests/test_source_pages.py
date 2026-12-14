@@ -280,6 +280,28 @@ class Archive(unittest.TestCase):
         index = json.loads((self.folder / "index.json").read_text("utf-8"))
         self.assertNotIn("confirmed", json.dumps(index.get("pages", index)).replace("unconfirmed", ""))
 
+    # Codex round 7: any failure inside check rewrites the index as unconfirmed.
+    def test_unexpected_failure_clears_confirmation(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND)
+        self.run_check(strict=True)
+        before = json.loads((self.folder / "index.json").read_text("utf-8"))
+        self.assertTrue(any(v["state"] == "confirmed" for p in before["pages"].values() for v in p["verbatim"]))
+        real = sp._check
+        sp._check = lambda *a, **k: (_ for _ in ()).throw(RecursionError("deep"))
+        try:
+            code, out, _ = self.run_check(strict=True)
+        finally:
+            sp._check = real
+        self.assertEqual(code, 1)
+        after = json.loads((self.folder / "index.json").read_text("utf-8"))
+        self.assertEqual(after["pages"], {})
+        self.assertIn("RecursionError", after["check_failed"])
+        (self.folder / "plan.json").write_bytes(b"\xff\xfe not json")
+        with self.assertRaises(SystemExit):
+            self.run_check()
+        self.assertIn("check_failed", json.loads((self.folder / "index.json").read_text("utf-8")))
+
     # Codex round 3: a plan.json that is not a plan never crashes.
     def test_plan_that_is_not_a_plan(self):
         (self.folder / "plan.json").write_text("[]", "utf-8")

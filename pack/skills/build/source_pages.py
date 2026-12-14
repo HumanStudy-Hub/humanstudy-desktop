@@ -454,7 +454,7 @@ def _parse_file(path):
 PAGE_NAME_RE = re.compile(r"page-(\d{3,})(\.second)?\.md")
 
 
-def check(source, strict=False):
+def _check(source, strict=False):
     root = _project()
     folder = _page_dir(source)
     plan = _load_plan(source)
@@ -573,6 +573,28 @@ def check(source, strict=False):
     if problems:
         return 1
     return 1 if strict and (pending or unconfirmed or disputed or stale) else 0
+
+
+def check(source, strict=False):
+    """_check, guarded: whatever stops it (an unreadable plan or page, a bad path, a deeply nested file), the index
+    is rewritten as checked-and-failed, so an earlier 'confirmed' never survives a check that could not finish."""
+    try:
+        return _check(source, strict)
+    except Exception as e:  # noqa: BLE001 - every failure must invalidate the index
+        try:
+            folder = _page_dir(source)
+            if folder.is_dir() and not folder.is_symlink():
+                failed = {"source": source, "check_failed": "%s: %s" % (type(e).__name__, str(e)[:300]),
+                          "pending": [], "unconfirmed": ["all pages (the check could not finish)"], "disputed": [],
+                          "stale": [], "problems": 1, "pages": {}}
+                _write_atomic(folder / "index.json", json.dumps(failed, indent=2, ensure_ascii=False) + "\n")
+        except Exception:  # noqa: BLE001 - the original error is the one to report
+            pass
+        if isinstance(e, ArchiveError):
+            raise
+        print("check could not finish (%s): nothing on these pages counts as confirmed; fix the file and check again"
+              % type(e).__name__)
+        return 1
 
 
 def _ranges(pages):
