@@ -110,6 +110,8 @@ export interface Thread {
   updatedAt: string
   /** Kernel implementation that holds the session ("opencode" | "mock"). */
   kernel: string
+  /** The model route this conversation started on ("humanstudy", "own:anthropic", ...); it never changes. */
+  route?: string
   /** Live kernel session; send/abort/reply on it with window.humanstudy.kernel. Empty until started. */
   kernelSessionId: string
   messages: ThreadMessage[]

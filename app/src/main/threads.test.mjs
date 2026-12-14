@@ -361,4 +361,24 @@ await mgr.flush()
 await kernel.dispose()
 rmSync(out, { recursive: true, force: true })
 rmSync(project, { recursive: true, force: true })
+// A conversation never continues on another model route (own key <-> hosted, another provider), not even by replay.
+{
+  let route = 'humanstudy', starts = 0
+  const dir = mkdtempSync(join(tmpdir(), 'route-'))
+  const m = new T.ThreadManager({ kernelName: () => 'mock', route: () => route, start: async () => `s${++starts}`, resume: async () => null }, () => undefined, { saveDelayMs: 1 })
+  const th = await m.create(dir)
+  assert.equal(th.route, 'humanstudy')
+  m.beforeSend(th.kernelSessionId, 'hello')
+  m.onEvent({ sessionId: th.kernelSessionId, type: 'done' })
+  await m.flush()
+  route = 'own:anthropic'
+  const before = starts
+  await assert.rejects(m.resume(dir, th.id), /model source changed/)
+  assert.equal(starts, before, 'no session was started on the other route')
+  route = 'humanstudy'
+  const again = await m.resume(dir, th.id)
+  assert.equal(again.route, 'humanstudy')
+  await m.flush()
+  rmSync(dir, { recursive: true, force: true })
+}
 console.log('threads ok')

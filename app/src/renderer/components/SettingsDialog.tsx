@@ -334,7 +334,7 @@ function OwnKeys({ settings, onChange, onAccount, devKeys }: { settings: Setting
           </li>
         ))}
       </ul>
-      {configured.length > 0 && <>
+      {(configured.length > 0 || settings.ownProvider) && <>
         <h3>{t('settings.own_use_title')}</h3>
         <div className="model-list" role="radiogroup" aria-label={t('settings.own_use_title')}>
           <label className={`model-row ${!settings.ownProvider ? 'on' : ''}`}>

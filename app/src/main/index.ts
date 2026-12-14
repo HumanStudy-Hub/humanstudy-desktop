@@ -38,6 +38,7 @@ import { pathToFileURL } from 'node:url'
 import * as kernelModule from './kernel'
 import { isVersioned, readVersion, relOf, snapshot, versionsOf } from './versions'
 import { createThreads, threads } from './threads'
+import { ROUTE_CHANGED } from './threads-core'
 import { assertProjectWritePath, saveProjectCopy, saveProjectText } from './program-save'
 import { createPaperBuilds, isBuildTurn } from './paper-build'
 import { createShutdown, webQuitWithin } from './shutdown-core'
@@ -202,7 +203,6 @@ function rememberRoute(id: string, route: string): void {
   try { writeFileSync(routesFile(), JSON.stringify(all), { mode: 0o600 }) } catch { /* in memory still guards this run */ }
 }
 const currentRoute = (): string => process.env.HUMANSTUDY_OWN_PROVIDER ? `own:${process.env.HUMANSTUDY_OWN_PROVIDER}` : process.env.HUMANSTUDY_PROVIDER || 'none'
-const ROUTE_CHANGED = "The assistant's model source changed in Settings (your own API key or the hosted model). Start a new conversation to use it; this one stays as it is."
 function assertSameRoute(id: string): void {
   syncAccess()
   const route = routes()[id] ?? kernelRoute.get(kernelFor(id))
@@ -1182,6 +1182,7 @@ app.whenReady().then(() => {
   createThreads(
     {
       kernelName: () => kernelName(currentKernel()),
+      route: () => { syncAccess(); return currentRoute() },
       restore: async (sid,selection) => {const k=kernelFor(sid);if(k.native)await k.native(sid,{operation:'select',input:selection as Record<string,unknown>})},
       start: startKernelSession,
       resume: async (dir, sid) => {
@@ -1304,11 +1305,11 @@ app.whenReady().then(() => {
     if (text.startsWith('[Simulation scope approved]') && !(process.env.HUMANSTUDY_DESKTOP_KEY || (process.env.HUMANSTUDY_DEV_KEYS === '1' && process.env.OPENROUTER_API_KEY)))
       throw Error('Sign in to HumanStudy Hub before running a simulation. Simulations use your HumanStudy allowance, not your own API key.')
     if (RELAY && text.startsWith('[Simulation scope approved]')) {
-      const owner = projectDir ? runs.claim(projectDir) : null
-      if (!projectDir || !owner) throw Error('A simulation is already active in this project.')
       const approved = JSON.parse(text.split('\n')[1])
       const model = approved.plan?.model
       if (typeof model !== 'string' || !model) throw Error('Select a model before running.')
+      const owner = projectDir ? runs.claim(projectDir) : null
+      if (!projectDir || !owner) throw Error('A simulation is already active in this project.')
       const key = process.env.HUMANSTUDY_DESKTOP_KEY || (process.env.HUMANSTUDY_DEV_KEYS === '1' ? process.env.OPENROUTER_API_KEY : undefined)
       if (!key) throw Error('Sign in before running a simulation.')
       try {
@@ -1441,7 +1442,7 @@ app.whenReady().then(() => {
       const current=await k.native(next,{operation:'session'}) as {title:string;directory:string;revert?:{messageID:string}}
       const history=await k.native(next,{operation:'history'}) as any[]
       const dir=ownedPath(k.directory?.(next)??current.directory)
-      if(['open','fork'].includes(request.operation)){sessionKernel.set(next,k);sessionProject.set(next,dir);paperBuilds.bind(next,dir);notify.noteSession(next,dir);telemetry.trackSessionStart(next,dir,kernelName(k),Date.now())}
+      if(['open','fork'].includes(request.operation)){sessionKernel.set(next,k);rememberRoute(next,routes()[sid]??kernelRoute.get(k)??currentRoute());sessionProject.set(next,dir);paperBuilds.bind(next,dir);notify.noteSession(next,dir);telemetry.trackSessionStart(next,dir,kernelName(k),Date.now())}
       const thread=await threads().fromNative(dir,next,nativeMessages(history,current.revert?.messageID),current.title,!['open','fork'].includes(request.operation))
       if(request.operation==='fork'){
         const catalog=await k.native(next,{operation:'catalog'}) as {selection:NativeSelection}
