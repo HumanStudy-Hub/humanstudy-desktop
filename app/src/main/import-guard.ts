@@ -10,11 +10,16 @@ function real(p: string): string {
   try { return realpathSync.native(p) } catch { return resolve(p) }
 }
 
-/** True when `src` (after following links) is one of `stores` or inside one. Case-insensitive on macOS and Windows. */
-export function insidePrivateStore(src: string, stores: string[], platform: NodeJS.Platform = process.platform): boolean {
+const within = (file: string, dir: string, platform: NodeJS.Platform): boolean => {
+  const root = fold(real(dir), platform)
+  return file === root || file.startsWith(root.endsWith(sep) ? root : root + sep)
+}
+
+/** True when `src` (after following links) is one of `stores` or inside one, unless it is inside one of `allow`
+ *  (the cloud app stages browser uploads under app data: that one folder is the researcher's file, nothing else).
+ *  Case-insensitive on macOS and Windows. */
+export function insidePrivateStore(src: string, stores: string[], platform: NodeJS.Platform = process.platform, allow: string[] = []): boolean {
   const file = fold(real(src), platform)
-  return stores.filter(Boolean).some((store) => {
-    const root = fold(real(store), platform)
-    return file === root || file.startsWith(root.endsWith(sep) ? root : root + sep)
-  })
+  if (allow.filter(Boolean).some((dir) => within(file, dir, platform))) return false
+  return stores.filter(Boolean).some((store) => within(file, store, platform))
 }

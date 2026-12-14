@@ -19,7 +19,7 @@ import { strToU8, zipSync } from 'fflate'
 import { getAccount } from './account'
 import { getSettings } from './settings'
 import { loadPrivateIndexDir } from './private-index'
-import { accountHash, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
+import { accountHash, exportableProjects, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
 import { createReplay, REPLAY_FLUSH_MS, type Replay, type ReplayFile, type ReplayFs } from './replay-core'
 import type { Capture } from './threads-core'
 import type { KernelEvent } from './kernel-types'
@@ -147,6 +147,7 @@ export function noteImport(projectDir: string, rel: string, ref?: ActionRef): vo
 const createdBy = new Map<string, { ref: ActionRef; at: number }>()
 const buildParent = new Map<string, string>() // kernel session -> operation that authorized the build
 export function noteProjectCreated(dir: string, ref?: ActionRef): void {
+  noteProjectOwner(dir)
   if (!ref) return
   createdBy.set(resolve(dir), { ref, at: Date.now() })
   noteImport(dir, 'paper.pdf', ref)
@@ -203,9 +204,17 @@ async function queueProjectSources(projectDir: string): Promise<void> {
 
 // ---- project ids ----------------------------------------------------------------------
 const projectIds = new Map<string, string>() // id -> absolute dir
-/** id -> the accounts (hashes) signed in when this run noted the project: "Download my data" exports a project's
- *  conversations only to an account that had it open, never another account's from the same computer. */
+/** id -> the accounts (hashes) that opened the project in this run (main's project:read / create, never a lookup of a
+ *  renderer-supplied path): "Download my data" exports a project's conversations only to an account that opened it. */
 const projectAccounts = new Map<string, Set<string>>()
+function noteProjectOwner(projectDir: string): void {
+  const who = signedInHash()
+  const id = who ? projectIdFor(projectDir) : null
+  if (!who || !id) return
+  const set = projectAccounts.get(id) ?? new Set<string>()
+  set.add(who)
+  projectAccounts.set(id, set)
+}
 const signedInHash = (): string | null => {
   try {
     const email = getAccount().status().email
@@ -232,12 +241,6 @@ export function projectIdFor(projectDir: string): string | null {
       writeFileSync(p, JSON.stringify({ ...meta, id }, null, 2) + '\n')
     }
     projectIds.set(id, root)
-    const who = signedInHash()
-    if (who) {
-      const set = projectAccounts.get(id) ?? new Set<string>()
-      set.add(who)
-      projectAccounts.set(id, set)
-    }
     return id
   } catch {
     return null
@@ -413,6 +416,7 @@ const errorLine = (err: unknown): string =>
 const seenFiles = new Map<string, Set<string>>()
 /** Emits artifact.created / export.created for files that appear in an open project. */
 export function noteProjectFiles(snap: ProjectSnapshot): void {
+  noteProjectOwner(snap.dir) // called when main opens (reads) the project
   if (snap.tree.some(entry => entry.rel === 'protocol.json')) noteFsChange(snap.dir, 'protocol.json')
   if (snap.program) noteFsChange(snap.dir, 'program.json') // baseline version when the project opens
   const now = new Set([...snap.artifacts.map((f) => `artifacts/${f.name}`), ...snap.exports.map((f) => `exports/${f.name}`)])
@@ -795,9 +799,7 @@ export async function exportMyData(parent?: BrowserWindow | null): Promise<strin
   })
   files['events-unsent.json'] = strToU8(JSON.stringify(pending, null, 1))
   // Threads of the projects opened in this app run (conversation events carry the rest).
-  for (const [id, root] of projectIds) {
-    // Only projects this account had open; unknown ownership is excluded.
-    if (!projectAccounts.get(id)?.has(currentAcct)) continue
+  for (const [id, root] of exportableProjects(projectIds, projectAccounts, currentAcct)) {
     const tdir = join(root, '.humanstudy', 'threads')
     let names: string[] = []
     try {

@@ -694,10 +694,11 @@ export function createTelemetry(deps: TelemetryDeps) {
     recent = recent.map((r) => (ids.has(r.row.id) && r.status === 'pending' ? { ...r, status: mark } : r))
   }
 
-  function fail(message: string): void {
+  /** `acct`: the account the failed operation ran for (captured when it started, not whoever is signed in now). */
+  function fail(message: string, acct: string): void {
     failures++
     lastError = message
-    lastErrorAcct = currentAcct()
+    lastErrorAcct = acct
     nextAttemptAt = now() + Math.min(FLUSH_INTERVAL_MS * 2 ** (failures - 1), MAX_BACKOFF_MS)
   }
 
@@ -710,7 +711,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     try {
       auth = await deps.auth()
     } catch (e) {
-      fail((e as Error).message || 'offline')
+      fail((e as Error).message || 'offline', acct)
       return
     }
     if (!auth) return
@@ -759,7 +760,7 @@ export function createTelemetry(deps: TelemetryDeps) {
           signal: AbortSignal.timeout(20_000),
         })
       } catch (e) {
-        fail((e as Error).message || 'network error')
+        fail((e as Error).message || 'network error', acct)
         break
       }
       if (single) singles--
@@ -795,19 +796,19 @@ export function createTelemetry(deps: TelemetryDeps) {
         candidates.push({ e: batch[0], status: res.status })
         skipped.add(batch[0].row.id)
         // a long streak of refusals since the last acceptance looks like a server-side change, not bad rows
-        if (candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
+        if (candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`, acct); candidates = []; break }
       } else {
-        fail(`server returned ${res.status}`)
+        fail(`server returned ${res.status}`, acct)
         candidates = []
         break
       }
       if (single && singles === 0) {
         // candidates with no acceptance after them stay pending (skipped for the rest of this flush)
-        if (!runAccepted && candidates.length) { fail('server returned 400'); candidates = []; break }
+        if (!runAccepted && candidates.length) { fail('server returned 400', acct); candidates = []; break }
         candidates = []
       }
     }
-    if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`)
+    if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`, acct)
     saveQueue()
     saveState()
     saveRecent()
@@ -909,3 +910,9 @@ export function createTelemetry(deps: TelemetryDeps) {
 }
 
 export type Telemetry = ReturnType<typeof createTelemetry>
+
+/** "Download my data": the projects whose conversations go into this account's export — only those the account opened
+ *  in this run (recorded on open, never on a lookup); a project with no recorded opener is excluded. */
+export function exportableProjects(ids: Map<string, string>, openers: Map<string, Set<string>>, acct: string): [string, string][] {
+  return [...ids].filter(([id]) => openers.get(id)?.has(acct) === true)
+}

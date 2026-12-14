@@ -24,5 +24,14 @@ try {
   assert.equal(insidePrivateStore(join(root, 'HumanStudy Hub2-x.pdf'), stores), false, 'a sibling name is not inside')
   assert.equal(insidePrivateStore(join(userData.toUpperCase(), 'TELEMETRY-RECENT.JSON'), stores, 'darwin'), true, 'case-insensitive on macOS')
   assert.equal(insidePrivateStore(outside, ['', undefined].filter(Boolean)), false)
+  // Cloud app: browser uploads are staged in userData/uploads; that folder only is allowed.
+  mkdirSync(join(userData, 'uploads', 'u1'), { recursive: true })
+  writeFileSync(join(userData, 'uploads', 'u1', 'paper.pdf'), '%PDF')
+  const allow = [join(userData, 'uploads')]
+  assert.equal(insidePrivateStore(join(userData, 'uploads', 'u1', 'paper.pdf'), stores, process.platform, allow), false, 'a staged upload is allowed')
+  assert.equal(insidePrivateStore(join(userData, 'telemetry-recent.json'), stores, process.platform, allow), true, 'the rest of app data is not')
+  symlinkSync(join(userData, 'telemetry-recent.json'), join(userData, 'uploads', 'u1', 'sneaky.pdf'))
+  assert.equal(insidePrivateStore(join(userData, 'uploads', 'u1', 'sneaky.pdf'), stores, process.platform, allow), true, 'a link out of uploads is followed and refused')
+  assert.equal(insidePrivateStore(join(userData, 'uploads', 'u1', 'paper.pdf'), stores), true, 'desktop (no allow list): refused')
   console.log('import guard ok')
 } finally { rmSync(root, { recursive: true, force: true }) }

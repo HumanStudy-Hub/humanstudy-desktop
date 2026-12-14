@@ -324,8 +324,10 @@ export function createReplay(deps: ReplayDeps) {
       signal: AbortSignal.timeout(20_000),
     })
     if (!res.ok) throw new Error(`HumanStudy Hub could not delete your replay data (${res.status}). Try again later.`)
+    same()
     const objects = await listObjects(auth)
     for (let i = 0; i < objects.length; i += 500) {
+      same() // before every DELETE: these credentials must still be the signed-in account's
       const r = await deps.fetch(`${auth.supabaseUrl}/storage/v1/object/${REPLAY_BUCKET}`, {
         method: 'DELETE',
         headers: headers(auth, { 'content-type': 'application/json' }),

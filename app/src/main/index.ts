@@ -745,7 +745,8 @@ app.whenReady().then(() => {
     for (const src of paths) {
       if (typeof src !== 'string' || !(await stat(src)).isFile()) continue
       // Never from the app's private stores (another account's research data, keys, settings): see import-guard.ts.
-      if (insidePrivateStore(src, [app.getPath('userData'), process.env.HUMANSTUDY_KERNEL_HOME ?? '', join(tmpdir(), 'humanstudy-kernel')])) {
+      // The cloud app stages browser uploads in userData/uploads (web/server.cjs UPLOADS): that folder only is allowed.
+      if (insidePrivateStore(src, [app.getPath('userData'), process.env.HUMANSTUDY_KERNEL_HOME ?? '', join(tmpdir(), 'humanstudy-kernel')], process.platform, process.env.HUMANSTUDY_RESEARCH_SURFACE === 'web' ? [join(app.getPath('userData'), 'uploads')] : [])) {
         throw new Error('This file belongs to HumanStudy Hub\'s own app data and cannot be imported into a project.')
       }
       let name = basename(src)

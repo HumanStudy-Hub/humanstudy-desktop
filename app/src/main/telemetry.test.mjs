@@ -28,6 +28,7 @@ const agentMod = await import(pathToFileURL(join(out, 'research-agent.js')).href
 rmSync(out, { recursive: true, force: true })
 const { createReplay, DISK_CAP } = replayMod
 const { programDiff } = core
+const { exportableProjects } = core
 const { createTelemetry, sanitizeEvent, CONSENT_VERSION, FLUSH_AT, QUEUE_CAP, MAX_BATCH, FLUSH_INTERVAL_MS, MAX_DURATION_MS } = core
 
 const SB = 'https://sb.test'
@@ -420,7 +421,10 @@ function replayServer() {
     srv.calls.push({ url, method: init.method, headers: init.headers, body: init.body })
     if (srv.throw) throw new TypeError('fetch failed')
     if (url.includes('/rest/v1/')) return new Response(null, { status: init.method === 'DELETE' ? 204 : srv.rowStatus })
-    if (url.includes('/object/list/')) return new Response(JSON.stringify([]), { status: 200 })
+    if (url.includes('/object/list/')) {
+      srv.onList?.()
+      return new Response(JSON.stringify(srv.objects ?? []), { status: 200 })
+    }
     return new Response(null, { status: srv.status })
   }
   return srv
@@ -512,6 +516,36 @@ await test('deleteMyData refuses when the account changes while it waits; upload
   assert.ok(t.status().lastError, 'the account that failed sees its error')
   ctx.email = 'other@example.org'
   assert.equal(t.status().lastError, undefined, 'another account does not')
+})
+
+await test('replay deleteAll stops before any storage DELETE when the account changes while it lists objects', async () => {
+  const { r, server, ctx } = makeReplay()
+  server.objects = [{ id: 'o1', name: 'chunk.json.gz' }]
+  server.onList = () => { ctx.acct = 'acct2' }
+  await assert.rejects(() => r.deleteAll(), /account changed/)
+  assert.ok(!server.calls.some((c) => c.url.includes('/storage/v1/object/') && !c.url.includes('/list/') && c.method === 'DELETE'), 'no storage DELETE')
+})
+
+await test('upload errors belong to the account the upload ran for, even if another signs in meanwhile', async () => {
+  const { t, server, ctx } = make()
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  server.status = 500
+  const realFetch = server.fetch
+  server.fetch = async (...a) => { ctx.email = 'other@example.org'; return realFetch(...a) } // switch mid-request
+  await t.flush({ force: true })
+  server.fetch = realFetch
+  assert.equal(t.status().lastError, undefined, 'the account signed in now did not fail')
+  ctx.email = EMAIL
+  assert.ok(t.status().lastError, 'the account the upload ran for sees its error')
+})
+
+await test('"Download my data" includes only projects the account opened', () => {
+  const ids = new Map([['p1', '/a'], ['p2', '/b'], ['p3', '/c']])
+  const openers = new Map([['p1', new Set(['A'])], ['p2', new Set(['B'])], ['p3', new Set()]])
+  assert.deepEqual(exportableProjects(ids, openers, 'A'), [['p1', '/a']])
+  assert.deepEqual(exportableProjects(ids, openers, 'B'), [['p2', '/b']])
+  assert.deepEqual(exportableProjects(ids, openers, 'C'), [])
 })
 
 await test('replay upload: storage object then row, local file deleted only after both succeed', async () => {

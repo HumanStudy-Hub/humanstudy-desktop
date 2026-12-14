@@ -289,11 +289,13 @@ test('an ended scope is cleared across the origin; other accounts\' rows in othe
   await until(() => !left().some(x => x.endsWith(':second')))
   assert.deepEqual(left(), ['other:other-scope'])
 
-  // A fresh page that only learns the scope is gone clears its own workspace's rows, not other accounts'.
+  // A fresh page whose own scope never ended removes nothing: another scope's rows (another account or an earlier
+  // agreement) stay, and are never delivered while their scope is not current.
   row('workspace', 'stale')
   await load().refresh()
-  await until(() => !left().includes('workspace:stale'))
-  assert.deepEqual(left(), ['other:other-scope'])
+  for (let i = 0; i < 20; i++) await turn()
+  assert.deepEqual(left(), ['other:other-scope', 'workspace:stale'])
+  stored.clear(); row('other', 'other-scope')
 
   // Suspending (consent switched off in this tab) ends this page's scope the same way.
   scope = 'third'

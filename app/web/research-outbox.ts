@@ -53,13 +53,13 @@ export function createResearchOutbox(workspace: string, visit: string, initialSc
     const previous = scope
     scopeRevision++
     scope = next
-    // This workspace keeps only rows of the current scope. When a scope ends (withdrawal, sign-out, another
-    // account/agreement), its rows go everywhere in this browser origin, including other workspaces of that same
-    // scope. Rows of other scopes in other workspaces (other accounts) are not this page's to remove.
+    // When a scope ends (withdrawal, sign-out, another account/agreement), that scope's rows go everywhere in this
+    // browser origin, including other workspaces of the same scope. Rows of any other scope (other accounts or
+    // earlier agreements) are not this page's to remove; delivery never sends a row whose scope is not current.
     const endedScope = previous !== null && previous !== next ? previous : null
-    void (endedScope ? everything() : entries()).then(async rows => {
-      if (scope === next) await Promise.all(rows.filter(row => (row.workspace === workspace && row.scope !== next)
-        || (endedScope !== null && row.scope === endedScope)).map(remove))
+    if (endedScope === null) return
+    void everything().then(async rows => {
+      if (scope === next) await Promise.all(rows.filter(row => row.scope === endedScope).map(remove))
     }).catch(() => undefined)
   }
 
@@ -69,7 +69,7 @@ export function createResearchOutbox(workspace: string, visit: string, initialSc
     verifying = getScope().then(next => {
       if (revision === scopeRevision) {
         const confirmed = typeof next === 'string' ? next : null
-        // A denied/revoked answer opens an existing store even on a fresh page, to remove old consent data.
+        // A denied/revoked answer ends this page's scope (its rows go); other scopes' rows are left alone.
         setScope(confirmed)
       }
     }).catch(() => undefined).finally(() => {
