@@ -115,13 +115,23 @@ export default function App() {
   const [research, setResearch] = useState<TelemetryStatus | null>(null)
   const [reviewing, setReviewing] = useState(false)
   const [devKeys, setDevKeys] = useState(false)
+  const [ownKeys, setOwnKeys] = useState(false)
   useEffect(() => {
-    window.humanstudy.app.info().then((i) => setDevKeys(Boolean(i.devKeys))).catch(() => undefined)
+    window.humanstudy.app.info().then((i) => { setDevKeys(Boolean(i.devKeys)); setOwnKeys(Boolean(i.ownKeys)) }).catch(() => undefined)
   }, [])
   const agreed = Boolean(research?.decided && research.usage && research.content)
-  const hasAccess = account?.modelAccess === 'hosted' || (devKeys && account?.modelAccess === 'own-key')
+  const hasAccess = account?.modelAccess === 'hosted' || (devKeys && account?.modelAccess === 'own-key') || Boolean(account?.ownKey)
   const agentReady = Boolean(hasAccess && agreed)
   const session = useSession(project?.dir ?? null, agentReady)
+  // A change of model source (own key <-> hosted, or another provider) applies to new conversations; an empty one
+  // is replaced at once, so "start a new conversation" is never a dead end.
+  const route = account?.ownKey ? `own:${account.ownKey.provider}` : account?.modelAccess ?? 'none'
+  const lastRoute = useRef(route)
+  useEffect(() => {
+    if (lastRoute.current === route) return
+    lastRoute.current = route
+    if (session.id && !session.messages.length && !session.busy) session.newThread(true)
+  }, [route, session])
   const lastUser = session.messages.filter(m => m.role === 'user').at(-1)
   const agentTurnKey = lastUser ? `${session.threadId ?? session.id ?? ''}:${lastUser.id}` : null
   // Importing a paper authorizes building its study: start as soon as the agent is ready and idle (issue #15).
@@ -551,6 +561,7 @@ export default function App() {
       onAccount={setAccount}
       onClose={closeSettings}
       devKeys={devKeys}
+      ownKeys={ownKeys}
       onReviewAgreement={() => {
         setSettingsOpen(null)
         setReviewing(true)
@@ -639,6 +650,7 @@ export default function App() {
               <Chat
                 ref={chat}
                 devModels={devKeys}
+                ownKey={account?.ownKey}
                 session={{ ...session, send: text => sendInWorkspace(text, session.send), enqueue: text => sendInWorkspace(text, session.enqueue), interruptAndSend: text => sendInWorkspace(text, session.interruptAndSend) }}
                 selected={selectedItems}
                 onClearSelection={() => setSelected([])}
@@ -688,7 +700,8 @@ export default function App() {
               onWorkspaceChange={cacheWorkspace}
               onRecheck={recheck}
               onRunSimulation={approval => sendInWorkspace(approval, session.busy ? session.enqueue : session.send)}
-              canRun={Boolean(hasAccess)}
+              // Simulations use hosted access (or the developer key), never the researcher's own assistant key.
+              canRun={Boolean(hasAccess && (account?.modelAccess === 'hosted' || (devKeys && account?.modelAccess === 'own-key')))}
               onSendAgent={text => sendInWorkspace(text, session.busy ? session.enqueue : session.send)}
               onStopAgent={() => void session.abort()}
               assistantModel={settings?.model ?? ''}

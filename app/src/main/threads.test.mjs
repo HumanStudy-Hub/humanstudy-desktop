@@ -361,4 +361,51 @@ await mgr.flush()
 await kernel.dispose()
 rmSync(out, { recursive: true, force: true })
 rmSync(project, { recursive: true, force: true })
+// A conversation never continues on another model route (own key <-> hosted, another provider), not even by replay.
+{
+  let route = 'humanstudy', starts = 0
+  const dir = mkdtempSync(join(tmpdir(), 'route-'))
+  const m = new T.ThreadManager({ kernelName: () => 'mock', route: () => route, start: async () => `s${++starts}`, resume: async () => null }, () => undefined, { saveDelayMs: 1 })
+  const th = await m.create(dir)
+  assert.equal(th.route, 'humanstudy')
+  m.beforeSend(th.kernelSessionId, 'hello')
+  m.onEvent({ sessionId: th.kernelSessionId, type: 'done' })
+  await m.flush()
+  route = 'own:anthropic'
+  const before = starts
+  await assert.rejects(m.resume(dir, th.id), /model source changed/)
+  assert.equal(starts, before, 'no session was started on the other route')
+  route = 'humanstudy'
+  const again = await m.resume(dir, th.id)
+  assert.equal(again.route, 'humanstudy')
+  await m.flush()
+  // A legacy conversation (no route of its own) whose kernel session is known to another route, or whose host refuses
+  // the resume for that reason, is refused too, never replayed on a new session.
+  const legacyHost = { kernelName: () => 'mock', route: () => 'own:openai', sessionRoute: () => 'humanstudy', start: async () => { starts++; return 'x' }, resume: async () => { throw new Error(T.ROUTE_CHANGED) } }
+  const legacy = new T.ThreadManager(legacyHost, () => undefined, { saveDelayMs: 1 })
+  const n = starts
+  await assert.rejects(legacy.resume(dir, th.id), /model source changed/)
+  const refusing = new T.ThreadManager({ ...legacyHost, sessionRoute: () => undefined }, () => undefined, { saveDelayMs: 1 })
+  route = 'own:openai'
+  await assert.rejects(refusing.resume(dir, th.id), /model source changed/)
+  assert.equal(starts, n)
+  // After a restart (fresh manager, no session knowledge) the transcript's own route still decides.
+  const fresh = new T.ThreadManager({ kernelName: () => 'mock', route: () => 'own:openai', start: async () => 'y', resume: async () => null }, () => undefined, { saveDelayMs: 1 })
+  await assert.rejects(fresh.resume(dir, th.id), /model source changed/)
+  // Settings changing while a resume is awaited: the replacement session is refused, never given the transcript.
+  let live = 'humanstudy'
+  const racing = new T.ThreadManager({ kernelName: () => 'mock', route: () => live, resume: async () => null,
+    start: async () => { live = 'own:anthropic'; return 'z' } }, () => undefined, { saveDelayMs: 1 })
+  await assert.rejects(racing.resume(dir, th.id), /model source changed/)
+  // A->B->A while waiting: the replacement session runs on B (its recorded route) and is refused.
+  const started = {}
+  const aba = new T.ThreadManager({ kernelName: () => 'mock', route: () => 'humanstudy', resume: async () => null, sessionRoute: id => started[id],
+    start: async () => { started.w = 'own:anthropic'; return 'w' } }, () => undefined, { saveDelayMs: 1 })
+  await assert.rejects(aba.resume(dir, th.id), /model source changed/)
+  // Opened natively on another route's kernel (route index lost): refused.
+  const opener = new T.ThreadManager({ kernelName: () => 'mock', route: () => 'humanstudy', resume: async () => null, start: async () => 'v', sessionRoute: () => 'own:openai' }, () => undefined, { saveDelayMs: 1 })
+  const reopened = await T.ThreadManager.prototype.load.call(opener, dir, th.id)
+  await assert.rejects(opener.fromNative(dir, reopened.kernelSessionId, [], 't'), /model source changed/)
+  rmSync(dir, { recursive: true, force: true })
+}
 console.log('threads ok')

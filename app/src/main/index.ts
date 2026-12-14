@@ -2,7 +2,7 @@ import { NATIVE_TURNS, NATIVE_MUTATIONS, type NativeRequest, type NativeSelectio
 import { nativeMessages } from './native-history'
 import { createHash, randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
-import { applyCredentials, providers, setKey } from './credentials'
+import { applyCredentials, ownKeysPlatform, providers, setKey } from './credentials'
 import { applyAccount, getAccount, hubFetch, hubServer } from './account'
 import { cleanupPublishRoot, publishProfile, publishSessions } from './community-publish'
 import * as telemetry from './telemetry'
@@ -38,6 +38,7 @@ import { pathToFileURL } from 'node:url'
 import * as kernelModule from './kernel'
 import { isVersioned, readVersion, relOf, snapshot, versionsOf } from './versions'
 import { createThreads, threads } from './threads'
+import { ROUTE_CHANGED } from './threads-core'
 import { assertProjectWritePath, saveProjectCopy, saveProjectText } from './program-save'
 import { createPaperBuilds, isBuildTurn } from './paper-build'
 import { createShutdown, webQuitWithin } from './shutdown-core'
@@ -182,9 +183,48 @@ const shutdown = createShutdown({
     dialog.showErrorBox('Your conversation could not be saved', 'The app stayed open. Check free disk space and project folder access, then try quitting again.')
   },
 })
+/** Which account pays for a kernel's model calls: the hosted allowance or the researcher's own key for one
+ *  provider. A conversation never continues on a different route than the one it started on. */
+const kernelRoute = new WeakMap<Kernel, string>()
+/** The route each conversation started on, kept across restarts so a resumed conversation never moves. */
+const routesFile = (): string => join(app.getPath('userData'), 'conversation-routes.json')
+let sessionRoutes: Record<string, string> | null = null
+function routes(): Record<string, string> {
+  if (sessionRoutes) return sessionRoutes
+  try { sessionRoutes = JSON.parse(readFileSync(routesFile(), 'utf8')) as Record<string, string> } catch { sessionRoutes = {} }
+  return sessionRoutes
+}
+function rememberRoute(id: string, route: string): void {
+  const all = routes()
+  if (all[id] === route) return
+  all[id] = route
+  const ids = Object.keys(all)
+  for (const old of ids.slice(0, Math.max(0, ids.length - 5000))) delete all[old] // bounded
+  try { writeFileSync(routesFile(), JSON.stringify(all), { mode: 0o600 }) } catch { /* in memory still guards this run */ }
+}
+const currentRoute = (): string => process.env.HUMANSTUDY_OWN_PROVIDER ? `own:${process.env.HUMANSTUDY_OWN_PROVIDER}` : process.env.HUMANSTUDY_PROVIDER || 'none'
+/** Sessions refused because their transcript belongs to another route (native open with a lost route index). */
+const refusedSessions = new Set<string>()
+/** Sessions whose native open is still checking the transcript's route: no send until it settles. */
+const openingSessions = new Set<string>()
+function forgetRoute(id: string): void {
+  const all = routes()
+  if (!(id in all)) return
+  delete all[id]
+  try { writeFileSync(routesFile(), JSON.stringify(all), { mode: 0o600 }) } catch { /* in memory still guards this run */ }
+}
+function assertSameRoute(id: string): void {
+  if (refusedSessions.has(id)) throw new Error(ROUTE_CHANGED)
+  if (openingSessions.has(id)) throw new Error('This conversation is still opening. Try again in a moment.')
+  syncAccess()
+  // Both the route the conversation started on and the route of the kernel it is bound to must be the current one.
+  const now = currentRoute()
+  for (const route of [routes()[id], kernelRoute.get(kernelFor(id))]) if (route !== undefined && route !== now) throw new Error(ROUTE_CHANGED)
+}
 function currentKernel(): Kernel {
   if (!kernel) {
     kernel = loadKernel()
+    kernelRoute.set(kernel, currentRoute())
     allKernels.add(kernel)
     kernel.onEvent((e: KernelEvent) => {
       // A cancelled quit must leave queued prompts in place rather than dispatching them
@@ -1062,6 +1102,7 @@ app.whenReady().then(() => {
     const next = setSettings(patch)
     if (next.model !== before.model) markKernelStale()
     syncAccess()
+    if (next.ownProvider !== before.ownProvider || next.ownModel !== before.ownModel) broadcast('account:changed', getAccount().status())
     return next
   })
   ipcMain.handle('settings:pickProjectsRoot', async () => {
@@ -1078,10 +1119,13 @@ app.whenReady().then(() => {
     return next
   })
   ipcMain.handle('settings:providers', () => providers())
-  ipcMain.handle('settings:setKey', (_e, id: 'openrouter' | 'anthropic' | 'deepseek', key: string) => {
+  ipcMain.handle('settings:setKey', (_e, id: 'openai' | 'anthropic' | 'google' | 'openrouter', key: string) => {
+    if (webRuntime && process.env.HUMANSTUDY_DEV_KEYS !== '1' && key) throw new Error('Own API keys are available in the desktop app only.')
+    if (!ownKeysPlatform() && key) throw new Error('Own API keys are available in the macOS desktop app for now: on this system the assistant could read a stored key.')
     const r = setKey(id, key)
     markKernelStale()
     syncAccess()
+    broadcast('account:changed', getAccount().status())
     return r
   })
 
@@ -1142,6 +1186,7 @@ app.whenReady().then(() => {
       throw err
     }
     sessionKernel.set(id, k)
+    rememberRoute(id, kernelRoute.get(k) ?? currentRoute())
     sessionProject.set(id, dir)
     paperBuilds.bind(id, dir)
     notify.noteSession(id, dir)
@@ -1151,13 +1196,18 @@ app.whenReady().then(() => {
   createThreads(
     {
       kernelName: () => kernelName(currentKernel()),
+      route: () => { syncAccess(); return currentRoute() },
+      sessionRoute: (sid: string) => routes()[sid],
       restore: async (sid,selection) => {const k=kernelFor(sid);if(k.native)await k.native(sid,{operation:'select',input:selection as Record<string,unknown>})},
       start: startKernelSession,
       resume: async (dir, sid) => {
+        // A conversation resumes only on the route it started on (an unknown older one takes the current route).
+        if (!sessionKernel.has(sid)) { syncAccess(); const was = routes()[sid]; if (was !== undefined && was !== currentRoute()) throw new Error(ROUTE_CHANGED) }
         const k = sessionKernel.get(sid) ?? currentKernel()
         const alive = await k.resumeSession(dir, sid)
         if (alive) {
           sessionKernel.set(alive, k)
+          rememberRoute(alive, routes()[sid] ?? kernelRoute.get(k) ?? currentRoute())
           sessionProject.set(alive, dir)
           paperBuilds.bind(alive, dir)
           telemetry.bindSession(alive, dir)
@@ -1252,6 +1302,7 @@ app.whenReady().then(() => {
 
   const sendToKernel = async (id: string, text: string, workspace?: WorkspaceContext, action?: unknown) => {
     if (shutdown.closing()) throw new Error('The app is saving before closing. Please wait.')
+    assertSameRoute(id)
     const k = kernelFor(id)
     // A simulation approval only reaches the agent when the package can run (the Simulation tab checks
     // the same; this is the second line of defence).
@@ -1264,12 +1315,16 @@ app.whenReady().then(() => {
     let startedRelay = false
     let protocolBinding: ProtocolBinding | undefined
     let initiatingAction = actionRef(action)
+    // Simulations run on hosted access (or the developer key), never on the researcher's own assistant key;
+    // checked before anything claims the project.
+    if (text.startsWith('[Simulation scope approved]') && !(process.env.HUMANSTUDY_DESKTOP_KEY || (process.env.HUMANSTUDY_DEV_KEYS === '1' && process.env.OPENROUTER_API_KEY)))
+      throw Error('Sign in to HumanStudy Hub before running a simulation. Simulations use your HumanStudy allowance, not your own API key.')
     if (RELAY && text.startsWith('[Simulation scope approved]')) {
-      const owner = projectDir ? runs.claim(projectDir) : null
-      if (!projectDir || !owner) throw Error('A simulation is already active in this project.')
       const approved = JSON.parse(text.split('\n')[1])
       const model = approved.plan?.model
       if (typeof model !== 'string' || !model) throw Error('Select a model before running.')
+      const owner = projectDir ? runs.claim(projectDir) : null
+      if (!projectDir || !owner) throw Error('A simulation is already active in this project.')
       const key = process.env.HUMANSTUDY_DESKTOP_KEY || (process.env.HUMANSTUDY_DEV_KEYS === '1' ? process.env.OPENROUTER_API_KEY : undefined)
       if (!key) throw Error('Sign in before running a simulation.')
       try {
@@ -1368,6 +1423,9 @@ app.whenReady().then(() => {
     const ref = actionRef(action)
     if (!request || typeof request.operation !== 'string') throw Error('Choose an OpenCode action.')
     if (shutdown.closing() && NATIVE_MUTATIONS.has(request.operation)) throw Error('The app is saving before closing.')
+    // A fork copies this conversation's history into a new session: its source must be on the current route too
+    // (and not still being checked by an open), like a turn.
+    if (NATIVE_TURNS.has(request.operation) || request.operation === 'fork') assertSameRoute(sid)
     const k=kernelFor(sid)
     if (!k.native) throw Error('This action needs the OpenCode kernel. It is unavailable in mock mode.')
     let operation=request
@@ -1398,11 +1456,18 @@ app.whenReady().then(() => {
     if(request.operation==='select'){threads().rememberSelection(sid,result as NativeSelection);telemetry.track('agent.configuration',{metadata:result as Record<string,unknown>})}
     if(['open','fork','undo','redo'].includes(request.operation)){
       const next=['open','fork'].includes(request.operation)?(result as {id:string}).id:sid
+      let addedRoute:string|undefined
       const current=await k.native(next,{operation:'session'}) as {title:string;directory:string;revert?:{messageID:string}}
       const history=await k.native(next,{operation:'history'}) as any[]
       const dir=ownedPath(k.directory?.(next)??current.directory)
-      if(['open','fork'].includes(request.operation)){sessionKernel.set(next,k);sessionProject.set(next,dir);paperBuilds.bind(next,dir);notify.noteSession(next,dir);telemetry.trackSessionStart(next,dir,kernelName(k),Date.now())}
-      const thread=await threads().fromNative(dir,next,nativeMessages(history,current.revert?.messageID),current.title,!['open','fork'].includes(request.operation))
+      if(['open','fork'].includes(request.operation)){const was=routes()[request.operation==='open'?next:sid],kr=kernelRoute.get(k);if(was&&kr&&was!==kr)throw new Error(ROUTE_CHANGED);openingSessions.add(next);sessionKernel.set(next,k);if(!routes()[next]){rememberRoute(next,routes()[sid]??kernelRoute.get(k)??currentRoute());addedRoute=next};sessionProject.set(next,dir);paperBuilds.bind(next,dir);notify.noteSession(next,dir);telemetry.trackSessionStart(next,dir,kernelName(k),Date.now())}
+      // The transcript's own route decides; a refused open leaves no registration that a later send could use.
+      const thread=await threads().fromNative(dir,next,nativeMessages(history,current.revert?.messageID),current.title,!['open','fork'].includes(request.operation)).catch((e:unknown)=>{
+        if(e instanceof Error&&e.message===ROUTE_CHANGED&&['open','fork'].includes(request.operation)){refusedSessions.add(next);sessionKernel.delete(next);sessionProject.delete(next);if(addedRoute===next)forgetRoute(next)}
+        throw e
+      }).finally(()=>openingSessions.delete(next))
+      // Opened on its own route now (e.g. after switching back): an earlier refusal no longer applies.
+      if(['open','fork'].includes(request.operation))refusedSessions.delete(next)
       if(request.operation==='fork'){
         const catalog=await k.native(next,{operation:'catalog'}) as {selection:NativeSelection}
         threads().rememberSelection(next,catalog.selection)
@@ -1473,6 +1538,9 @@ app.whenReady().then(() => {
     kernelPath: managedBinary() ?? kernelBinary() ?? undefined,
     home: app.getPath('home'),
     devKeys: process.env.HUMANSTUDY_DEV_KEYS === '1',
+    // Own API keys are desktop-only: in the cloud workspace the assistant runs as the same user that holds the
+    // key's encryption key, so the loopback proxy would not keep the key from it.
+    ownKeys: !webRuntime && ownKeysPlatform(),
   }))
 
   ipcMain.handle('updates:status', () => updateStatus())

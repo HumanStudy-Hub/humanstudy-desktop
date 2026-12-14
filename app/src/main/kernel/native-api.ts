@@ -28,7 +28,8 @@ export function nativeRoute(
   sid: string,
   request: NativeRequest,
   selection: NativeSelection,
-  defaults: { providerID: string; modelID: string },
+  /** Absent when no model is set yet (an own key on its provider's default): opencode then chooses. */
+  defaults?: { providerID: string; modelID: string },
 ): NativeRoute {
   const i = request.input ?? {},
     s = '/session/' + segment(sid),
@@ -100,7 +101,7 @@ export function nativeRoute(
     case 'symbols':
       return get('/find/symbol?query=' + query(i.query))
     case 'compact':
-      return post(s + '/summarize', { ...(selection.model ?? defaults), auto: false })
+      return post(s + '/summarize', { ...(selection.model ?? defaults ?? {}), auto: false })
     case 'command':
       return post(s + '/command', {
         command: i.command,
@@ -108,13 +109,13 @@ export function nativeRoute(
         ...selection,
         ...(selection.model
           ? { model: selection.model.providerID + '/' + selection.model.modelID }
-          : { model: defaults.providerID + '/' + defaults.modelID }),
+          : defaults ? { model: defaults.providerID + '/' + defaults.modelID } : {}),
       })
     case 'shell':
       return post(s + '/shell', {
         command: i.command,
         agent: selection.agent ?? 'build',
-        model: selection.model ?? defaults,
+        ...(selection.model ?? defaults ? { model: selection.model ?? defaults } : {}),
       })
     case 'fork':
       return post(s + '/fork', i.messageID ? { messageID: i.messageID } : {})
