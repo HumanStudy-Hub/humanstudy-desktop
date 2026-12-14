@@ -180,6 +180,28 @@ await test('declining sends nothing; consent is per account', async () => {
   assert.equal(server.calls.length, 0)
 })
 
+await test('Settings activity is per account: another account on this computer sees none of it', async () => {
+  const storage = memoryStorage()
+  const { t, ctx } = make({ storage })
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  await t.flush({ force: true })
+  assert.ok(t.status().sent > 0)
+  assert.ok(t.status().lastSentAt)
+  assert.ok(t.recent().length > 0)
+  ctx.email = 'other@example.org'
+  assert.equal(t.status().sent, 0, 'sent count is not another account\'s')
+  assert.equal(t.status().lastSentAt, undefined)
+  assert.deepEqual(t.recent(), [], 'recent events are not another account\'s')
+  // A restart keeps the separation; rows stored before accounts were recorded are never shown.
+  storage.s.recent.push({ row: { id: 'legacy', event_type: 'ui.legacy' }, status: 'sent' })
+  const again = make({ storage, email: 'other@example.org' })
+  assert.deepEqual(again.t.recent(), [])
+  const back = make({ storage, email: EMAIL })
+  assert.ok(back.t.recent().length > 0 && back.t.recent().every((r) => r.row.event_type !== 'ui.legacy' && !('acct' in r)))
+  assert.ok(back.t.status().sent > 0)
+})
+
 await test('consent.granted, conversation gating, batching at FLUSH_AT, exact PostgREST request', async () => {
   const { t, server } = make()
   await t.setConsent({ usage: true, content: false })

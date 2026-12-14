@@ -72,7 +72,11 @@ export interface StoredState {
   consent?: StoredConsent
   sent: number
   lastSentAt?: string
+  /** Per account (hash): what Settings → Research data shows. `sent`/`lastSentAt` above are this computer's totals. */
+  sentBy?: Record<string, { sent: number; lastSentAt?: string }>
 }
+/** A recent row as stored on this computer, with the account it was recorded for. */
+type StoredRecent = TelemetryRecent & { acct?: string }
 interface QueueEntry {
   acct: string
   row: TelemetryRow
@@ -587,7 +591,9 @@ export function createTelemetry(deps: TelemetryDeps) {
   st.writeState(state)
   const sessionId = randomUUID()
   let queue: QueueEntry[] = parseQueue(st.readQueue())
-  let recent: TelemetryRecent[] = st.readRecent().slice(-RECENT_CAP).map((r) => (r && r.row && r.status === 'pending' ? { ...r, row: capDuration(r.row) } : r))
+  // Recent rows carry the account they were recorded for; rows from before that (no account) are never shown,
+  // since they may belong to someone else who used this computer.
+  let recent: StoredRecent[] = (st.readRecent() as StoredRecent[]).slice(-RECENT_CAP).map((r) => (r && r.row && r.status === 'pending' ? { ...r, row: capDuration(r.row) } : r))
   let failures = 0
   let nextAttemptAt = 0
   let lastError: string | undefined
@@ -644,9 +650,9 @@ export function createTelemetry(deps: TelemetryDeps) {
       usage: Boolean(c?.usage),
       content: Boolean(c?.usage && c?.content),
       decidedAt: c?.decidedAt,
-      sent: state.sent,
+      sent: acct ? state.sentBy?.[acct]?.sent ?? 0 : 0,
       pending: acct ? queue.filter((e) => e.acct === acct && !e.refused).length : 0,
-      lastSentAt: state.lastSentAt,
+      lastSentAt: acct ? state.sentBy?.[acct]?.lastSentAt : undefined,
       lastError: lastError ?? (refusedCount(acct) ? `${refusedCount(acct)} event(s) the server refused are kept on this computer` : undefined),
     }
   }
@@ -655,7 +661,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     const entry = { acct, row }
     queue.push(entry)
     st.appendQueue(JSON.stringify(entry) + '\n')
-    recent.push({ row, status: 'pending' })
+    recent.push({ row, status: 'pending', acct })
     if (recent.length > RECENT_CAP) recent = recent.slice(-RECENT_CAP)
     saveRecent()
     if (queue.filter((e) => e.acct === acct && !e.refused).length >= FLUSH_AT) void flush()
@@ -762,6 +768,13 @@ export function createTelemetry(deps: TelemetryDeps) {
         removeIds(ids, 'sent')
         state.sent += ids.size
         state.lastSentAt = new Date(now()).toISOString()
+        const by = (state.sentBy ??= {})
+        for (const e of batch) {
+          if (!ids.has(e.row.id)) continue
+          const mine = (by[e.acct] ??= { sent: 0 })
+          mine.sent++
+          mine.lastSentAt = state.lastSentAt
+        }
         failures = 0
         nextAttemptAt = 0
         lastError = undefined
@@ -825,7 +838,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     if (prev?.usage && !usage) {
       // Withdrawal: discard what was not sent yet, record the withdrawal, send it, then stop.
       queue = queue.filter((e) => e.acct !== acct)
-      recent = recent.map((r) => (r.status === 'pending' ? { ...r, status: 'dropped' } : r))
+      recent = recent.map((r) => (r.status === 'pending' && r.acct === acct ? { ...r, status: 'dropped' } : r))
       saveQueue()
       const row = build('consent.withdrawn', { metadata: meta }, {}, false)
       if (row) enqueue(acct, row)
@@ -859,9 +872,8 @@ export function createTelemetry(deps: TelemetryDeps) {
     })
     if (!res.ok) throw new Error(`HumanStudy Hub could not delete your data (${res.status}). Try again later.`)
     queue = queue.filter((e) => e.acct !== acct)
-    recent = []
-    state.sent = 0
-    state.lastSentAt = undefined
+    recent = recent.filter((r) => r.acct !== acct)
+    if (state.sentBy) delete state.sentBy[acct]
     saveQueue()
     saveRecent()
     saveState()
@@ -874,7 +886,11 @@ export function createTelemetry(deps: TelemetryDeps) {
     flush,
     setConsent,
     deleteMyData,
-    recent: (): TelemetryRecent[] => recent.slice().reverse(),
+    /** Only the signed-in account's rows, never another account's from this computer. */
+    recent: (): TelemetryRecent[] => {
+      const acct = currentAcct()
+      return acct ? recent.filter((r) => r.acct === acct).reverse().map(({ row, status }) => ({ row, status })) : []
+    },
     /** Timer hook: flushes when the backoff allows. */
     tick: (): Promise<void> => flush(),
     sessionId,
