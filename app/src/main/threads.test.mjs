@@ -397,6 +397,15 @@ rmSync(project, { recursive: true, force: true })
   const racing = new T.ThreadManager({ kernelName: () => 'mock', route: () => live, resume: async () => null,
     start: async () => { live = 'own:anthropic'; return 'z' } }, () => undefined, { saveDelayMs: 1 })
   await assert.rejects(racing.resume(dir, th.id), /model source changed/)
+  // A->B->A while waiting: the replacement session runs on B (its recorded route) and is refused.
+  const started = {}
+  const aba = new T.ThreadManager({ kernelName: () => 'mock', route: () => 'humanstudy', resume: async () => null, sessionRoute: id => started[id],
+    start: async () => { started.w = 'own:anthropic'; return 'w' } }, () => undefined, { saveDelayMs: 1 })
+  await assert.rejects(aba.resume(dir, th.id), /model source changed/)
+  // Opened natively on another route's kernel (route index lost): refused.
+  const opener = new T.ThreadManager({ kernelName: () => 'mock', route: () => 'humanstudy', resume: async () => null, start: async () => 'v', sessionRoute: () => 'own:openai' }, () => undefined, { saveDelayMs: 1 })
+  const reopened = await T.ThreadManager.prototype.load.call(opener, dir, th.id)
+  await assert.rejects(opener.fromNative(dir, reopened.kernelSessionId, [], 't'), /model source changed/)
   rmSync(dir, { recursive: true, force: true })
 }
 console.log('threads ok')

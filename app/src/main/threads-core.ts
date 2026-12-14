@@ -373,7 +373,11 @@ export class ThreadManager {
     // Settings may have changed while the resume or start was awaited: the session must still be on the route
     // the conversation belongs to (and on the one checked above), or it is refused before any replay.
     const after = this.host.route?.()
-    if ((now ?? undefined) !== (after ?? undefined) || (was && after && was !== after)) {
+    // The route the returned session actually runs on (recorded when it started): an A->B->A change while waiting
+    // leaves `after` equal to `now`, but not the session's own route.
+    const actual = this.host.sessionRoute?.(sid)
+    const expected = was ?? now
+    if ((now ?? undefined) !== (after ?? undefined) || (was && after && was !== after) || (actual && expected && actual !== expected)) {
       this.needsContext.delete(sid)
       throw new Error(ROUTE_CHANGED)
     }
@@ -438,6 +442,9 @@ export class ThreadManager {
         if(existing.kernelSessionId===sessionId){this.bind(dir,existing);bound=this.bySession.get(sessionId);break}
       }
     }
+    // A conversation opened natively continues only on the route it started on, whatever the route index says.
+    const sessionRoute = this.host.sessionRoute?.(sessionId)
+    if (bound?.thread.route && sessionRoute && bound.thread.route !== sessionRoute) throw new Error(ROUTE_CHANGED)
     if (bound && !replace) {bound.thread.archived=false;this.persist(dir,bound.thread,true);return clone(bound.thread)}
     let t: Thread
     if (replace && bound) {
