@@ -12,8 +12,10 @@ test('community export includes finished research artifacts and the real baselin
  const root=mkdtempSync(join(tmpdir(),'community-export-'))
  try{
   for(const dir of ['sources/open','sources/Researcher','package/test','artifacts/simulations/r1','exports','.humanstudy'])mkdirSync(join(root,dir),{recursive:true})
-  writeFileSync(join(root,'program.json'),JSON.stringify({source:{title:'Paper',authors:['Author'],year:2026},nodes:[],evidence:[{path:'verbatim.txt'}]}))
+  writeFileSync(join(root,'program.json'),JSON.stringify({source:{title:'Paper',authors:['Author'],year:2026},nodes:[],evidence:[{path:'verbatim.txt'},{path:'sourcetext/pages/paper/page-002.md'}]}))
   writeFileSync(join(root,'verbatim.txt'),'Complete legacy material END')
+  mkdirSync(join(root,'sourcetext/pages/paper'),{recursive:true})
+  writeFileSync(join(root,'sourcetext/pages/paper/page-002.md'),'# Page 2 · paper\nprivate page archive')
   writeFileSync(join(root,'sources/study.json'),JSON.stringify({id:'paper_'+'a'.repeat(24),baseRevision:'b'.repeat(64),year:2026}))
   writeFileSync(join(root,'sources/material.txt'),'FULL MATERIAL END')
   writeFileSync(join(root,'sources/paper.pdf'),'%PDF-test')
@@ -23,6 +25,7 @@ test('community export includes finished research artifacts and the real baselin
    {path:'sources/material.txt',license:'CC-BY-4.0',sha256:digest('FULL MATERIAL END')},
    {path:'sources/paper.pdf',license:'CC-BY-4.0'},
    {path:'verbatim.txt',license:'CC-BY-4.0'},
+   {path:'sourcetext/pages/paper/page-002.md',license:'CC-BY-4.0'},
    {path:'sources/Researcher/never-disclose.txt',license:'researcher-supplied'}],
    materialsSearch:{question:'private provenance note that must stay local'}}))
   writeFileSync(join(root,'sources/open/unverified.txt'),'Unverified open-folder label')
@@ -42,6 +45,7 @@ test('community export includes finished research artifacts and the real baselin
   assert.equal(strFromU8(files['sources/material.txt']),'FULL MATERIAL END')
   assert.ok(!files['sources/supplement.txt'],'a supplement without a recorded open licence is not published')
   assert.equal(strFromU8(files['sources/attached/verbatim.txt']),'Complete legacy material END')
+  assert.ok(!Object.keys(files).some(p=>p.includes('page-002')),'the page archive is never published, even when cited and licensed')
   const metadata=JSON.parse(strFromU8(files['CONTRIBUTION.json']))
   assert.equal(metadata.baseRevision,'b'.repeat(64));assert.equal(metadata.paperId,'paper_'+'a'.repeat(24))
   assert.equal(metadata.includesPdf,false)

@@ -1,6 +1,7 @@
 """The paper's page archive (source_pages.py): which pages need their image, page-file format, second readings.
    python -m unittest discover -s pack/runtime/tests"""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -13,7 +14,11 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "pack/skills/build"))
 import source_pages as sp  # noqa: E402
 
+PDF = b"%PDF-1.4 fixture"
+SHA = hashlib.sha256(PDF).hexdigest()
+
 PAGE = """# Page 2 · paper
+pdf-sha256: %s
 read: image
 text-layer: garbled
 
@@ -28,7 +33,10 @@ Bar chart of choices by framing condition.
 
 ## Unreadable [unreadable]
 - footnote 2 (smudged)
-"""
+""" % SHA[:12]
+
+SECOND = ("# Page 2 · paper\npdf-sha256: %s\nread: image\ntext-layer: garbled\n\n## Story A [image-read verbatim]\n"
+          "Imagine  that the U.S. is preparing\nfor the outbreak of an unusual disease.\n" % SHA[:12])
 
 
 class Archive(unittest.TestCase):
@@ -37,14 +45,17 @@ class Archive(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         os.chdir(self.tmp)
         self.addCleanup(os.chdir, self.old)
+        Path("paper.pdf").write_bytes(PDF)
         self.folder = Path("sourcetext/pages/paper")
         self.folder.mkdir(parents=True)
-        plan = {"source": "paper", "pdf": "paper.pdf", "pdf_sha256": "x", "pages": [
-            {"page": 1, "chars": 3000, "layer": "clean", "figure": False, "tables": [], "needs_image": False, "why": []},
-            {"page": 2, "chars": 900, "layer": "garbled", "figure": True, "tables": [], "needs_image": True,
-             "why": ["text layer garbled", "figure"]},
-            {"page": 3, "chars": 0, "layer": "scanned", "figure": False, "tables": [], "needs_image": True,
-             "why": ["text layer scanned"]}]}
+        plan = {"source": "paper", "pdf": "paper.pdf", "pdf_sha256": SHA, "pages": [
+            {"page": 1, "layer": "clean", "figure": False, "tables": [], "needs_image": False, "priority": None, "why": []},
+            {"page": 2, "layer": "garbled", "figure": True, "tables": [], "needs_image": True, "priority": "now",
+             "why": ["garbled text layer", "figure"]},
+            {"page": 3, "layer": "scanned", "figure": False, "tables": [], "needs_image": True, "priority": "now",
+             "why": ["scanned page without a text layer"]},
+            {"page": 4, "layer": "clean", "figure": True, "tables": [], "needs_image": True, "priority": "if relevant",
+             "why": ["figure"]}]}
         (self.folder / "plan.json").write_text(json.dumps(plan), "utf-8")
 
     def run_check(self, strict=False):
@@ -53,94 +64,184 @@ class Archive(unittest.TestCase):
             code = sp.check("paper", strict)
         return code, out.getvalue(), json.loads((self.folder / "index.json").read_text("utf-8"))
 
-    def test_pending_and_unconfirmed_are_reported(self):
-        (self.folder / "page-002.md").write_text(PAGE, "utf-8")
+    def write(self, name, text):
+        (self.folder / name).write_text(text, "utf-8")
+
+    def test_pending_is_only_now_pages_and_unconfirmed_is_reported(self):
+        self.write("page-002.md", PAGE)
         code, out, index = self.run_check()
         self.assertEqual(code, 0)
-        self.assertEqual(index["pending"], [3])
+        self.assertEqual(index["pending"], [3], "an 'if relevant' figure page is never pending")
         self.assertEqual(index["unconfirmed"], ["page 2: Story A"])
-        self.assertEqual(index["pages"]["2"]["sections"]["description"], 1)
         self.assertEqual(self.run_check(strict=True)[0], 1)
 
-    def test_agreeing_second_reading_confirms_and_a_different_one_disputes(self):
-        (self.folder / "page-002.md").write_text(PAGE, "utf-8")
-        second = ("# Page 2 · paper\nread: image\ntext-layer: garbled\n\n## Story A [image-read verbatim]\n"
-                  "Imagine that the U.S. is preparing\nfor the outbreak of an unusual disease.\n")
-        (self.folder / "page-002.second.md").write_text(second, "utf-8")
+    def test_agreeing_second_reading_confirms(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND)
         _, _, index = self.run_check()
         self.assertEqual(index["pages"]["2"]["verbatim"], [{"section": "Story A", "state": "confirmed"}])
-        (self.folder / "page-002.second.md").write_text(second.replace("unusual", "Asian"), "utf-8")
+
+    # Codex HIGH 1: only whitespace and quote/dash variants are ignored.
+    def test_meaningful_differences_dispute(self):
+        self.assertNotEqual(sp.normalise("re-\nsign"), sp.normalise("resign"))
+        self.assertNotEqual(sp.normalise("10²"), sp.normalise("102"))
+        self.assertNotEqual(sp.normalise("A, B."), sp.normalise("A B"))
+        self.assertEqual(sp.normalise("“yes” — no"), sp.normalise('"yes" –  no'))
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND.replace("unusual", "Asian"))
         _, out, index = self.run_check()
         self.assertEqual(index["disputed"], ["page 2: Story A"])
         self.assertIn("never pick one silently", out)
 
+    # Codex HIGH 2: a link to (or the same file as) the first reading is not a second reading.
+    def test_linked_second_reading_is_refused(self):
+        self.write("page-002.md", PAGE)
+        os.symlink("page-002.md", str(self.folder / "page-002.second.md"))
+        code, out, index = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("not an independent second reading", out)
+        self.assertEqual(index["unconfirmed"], ["page 2: Story A"])
+        os.unlink(str(self.folder / "page-002.second.md"))
+        os.link(str(self.folder / "page-002.md"), str(self.folder / "page-002.second.md"))
+        code, out, index = self.run_check()
+        self.assertIn("not an independent second reading", out)
+        self.assertEqual(index["pages"]["2"]["verbatim"][0]["state"], "unconfirmed")
+
+    # Codex HIGH 3: the second reading's metadata, tags and format all count.
+    def test_second_reading_metadata_tags_and_errors(self):
+        self.write("page-002.md", PAGE)
+        for bad in (SECOND.replace("# Page 2", "# Page 3"), SECOND.replace("· paper", "· other"),
+                    SECOND.replace("[image-read verbatim]", "[unreadable]"),
+                    SECOND.replace("[image-read verbatim]", "[description]"),
+                    SECOND.replace("read: image", "read: maybe")):
+            self.write("page-002.second.md", bad)
+            _, _, index = self.run_check()
+            self.assertEqual(index["pages"]["2"]["verbatim"][0]["state"], "unconfirmed", bad[:60])
+
+    # Codex HIGH 4: a different PDF is refused for rendering, and readings of another PDF version are stale.
+    def test_changed_pdf_makes_readings_stale_and_render_refuses_it(self):
+        self.write("page-002.md", PAGE.replace(SHA[:12], "0" * 12))
+        code, out, index = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertEqual(index["stale"], [2])
+        Path("paper.pdf").write_bytes(b"%PDF-1.4 another version")
+        code, out, _ = self.run_check()
+        self.assertIn("changed since plan.json", out)
+        with self.assertRaises(SystemExit):
+            sp.render("paper.pdf", "paper")
+
+    # Codex HIGH 5: dot segments, paths outside the project, writes through links.
+    def test_names_paths_and_links(self):
+        for bad in (".", "..", ".hidden", "a/b", "x" * 65):
+            with self.assertRaises(SystemExit):
+                sp.page_file(bad, 1)
+        outside = Path(tempfile.mkdtemp()) / "other.pdf"
+        outside.write_bytes(PDF)
+        with self.assertRaises(SystemExit):
+            sp.plan(str(outside), "paper")
+        target = Path(tempfile.mkdtemp())
+        os.rename(str(self.folder), str(Path(self.tmp) / "moved"))
+        os.symlink(str(target), str(self.folder))
+        with self.assertRaises(SystemExit):
+            sp._write_atomic(self.folder / "index.json", "{}")
+        self.assertFalse((target / "index.json").exists())
+
+    def test_index_write_replaces_a_link_never_its_target(self):
+        target = Path(tempfile.mkdtemp()) / "victim.json"
+        target.write_text("keep", "utf-8")
+        os.symlink(str(target), str(self.folder / "index.json"))
+        self.write("page-002.md", PAGE)
+        self.run_check()
+        self.assertEqual(target.read_text("utf-8"), "keep")
+        self.assertFalse(os.path.islink(str(self.folder / "index.json")))
+
     def test_structure_errors_fail(self):
         bad = PAGE.replace("[description]", "[guess]").replace("read: image", "read: text-layer")
-        (self.folder / "page-002.md").write_text(bad, "utf-8")
+        self.write("page-002.md", bad)
         code, out, _ = self.run_check()
         self.assertEqual(code, 1)
         self.assertIn("needs one tag", out)
         self.assertIn("needs its image", out)
 
+    # Codex MED 7: a page file without any section does not count.
+    def test_metadata_only_page_fails(self):
+        self.write("page-003.md", "# Page 3 · paper\npdf-sha256: %s\nread: image\ntext-layer: scanned\n" % SHA[:12])
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("no section", out)
+        self.write("page-003.md", "# Page 3 · paper\npdf-sha256: %s\nread: image\ntext-layer: scanned\n\n"
+                                  "## Blank page [unreadable]\nThe page is blank.\n" % SHA[:12])
+        self.assertEqual(self.run_check()[0], 0)
+
     def test_wrong_page_number_and_empty_section(self):
-        (self.folder / "page-002.md").write_text(PAGE.replace("# Page 2", "# Page 5") + "\n## Empty [image-read]\n", "utf-8")
+        self.write("page-002.md", PAGE.replace("# Page 2", "# Page 5") + "\n## Empty [image-read]\n")
         code, out, _ = self.run_check()
         self.assertEqual(code, 1)
         self.assertIn("says page 5", out)
         self.assertIn("empty section", out)
 
-    def test_source_name_is_a_plain_name(self):
-        with self.assertRaises(SystemExit):
-            sp.page_file("../x", 1)
 
+class Planning(unittest.TestCase):
+    def setUp(self):
+        self.old = os.getcwd()
+        self.tmp = tempfile.mkdtemp()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, self.old)
 
-class Heuristics(unittest.TestCase):
-    def test_garbled(self):
+    def fake_tables(self, texts, tables=(), refs=None):
+        class FakeTables:
+            page_texts = staticmethod(lambda pdf, layout: texts)
+            table_inventory = staticmethod(lambda pdf: list(tables))
+            pages_to_render = staticmethod(lambda t: [t["caption_page"]])
+            _references_start = staticmethod(lambda t: len(t) if refs is None else refs)
+        sys.modules["paper_tables"] = FakeTables
+        self.addCleanup(sys.modules.pop, "paper_tables", None)
+
+    def fake_images(self, figures=(), scans=(), uninspected=()):
+        real = sp._image_pages
+        sp._image_pages = lambda pdf: (set(figures), set(scans), set(uninspected))
+        self.addCleanup(setattr, sp, "_image_pages", real)
+
+    # Codex MED 9: evidence now, references later, figures on clean pages only if relevant.
+    def test_priorities(self):
+        self.fake_tables(["Clean text " * 40, "", "Figure 2. Choices\n" + "words here " * 30,
+                          "(cid:3)(cid:4)(cid:5) (cid:6) " * 4, "Body " * 50, "References " * 30, "Ref " * 30],
+                         [{"table": "3", "needs_page_image": True, "caption_page": 5}], refs=5)
+        self.fake_images(scans={7})
+        pages = sp.plan_pages(Path("paper.pdf"))
+        self.assertEqual([p["priority"] for p in pages], [None, "now", "if relevant", "now", "now", None, "later"])
+        self.assertEqual(pages[4]["tables"], ["Table 3"])
+        self.assertIn("OCR", pages[6]["why"][0])
+
+    # Codex MED 8: one page that cannot be inspected keeps the others' detections and is flagged for review.
+    def test_uninspected_page_is_flagged(self):
+        self.fake_tables(["Words on a page. " * 20] * 3)
+        self.fake_images(figures={1}, scans={2}, uninspected={3})
+        pages = sp.plan_pages(Path("paper.pdf"))
+        self.assertEqual((pages[0]["figure"], pages[1]["layer"]), (True, "ocr"))
+        self.assertEqual(pages[2]["priority"], "later")
+        self.assertIn("could not be inspected", pages[2]["why"][0])
+
+    # Codex LOW 11 / 12: projected size warning and labelled cost assumptions.
+    def test_plan_prints_assumptions_and_warns_near_the_file_limit(self):
+        Path("paper.pdf").write_bytes(PDF)
+        self.fake_tables(["", "Words. " * 30])
+        self.fake_images()
+        real = sp._project_files
+        sp._project_files = lambda: 19_000
+        self.addCleanup(setattr, sp, "_project_files", real)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sp.plan("paper.pdf", "paper")
+        text = out.getvalue()
+        self.assertIn("Haiku 5.5", text)
+        self.assertIn("input and", text)
+        self.assertIn("holds at most 20000", text)
+        self.assertEqual(json.loads(Path("sourcetext/pages/paper/plan.json").read_text("utf-8"))["pdf_sha256"], SHA)
+
+    def test_garbled_and_ranges(self):
         self.assertFalse(sp.garbled("This is an ordinary paragraph of a born-digital paper with real words in it."))
         self.assertTrue(sp.garbled("(cid:12)(cid:3)(cid:44) (cid:9) text (cid:1)"))
-        self.assertTrue(sp.garbled(" ".join("a b c d e f g h j k l m n o p q r s t u v w x y z".split()) * 2))
-        self.assertFalse(sp.garbled(""))
-
-    def test_normalise_joins_hyphenated_breaks_and_quotes(self):
-        self.assertEqual(sp.normalise("“pro-\n gram”  is"), sp.normalise('"program" is'))
-
-    def test_plan_marks_scanned_garbled_figure_and_table_pages(self):
-        class FakeTables:
-            @staticmethod
-            def page_texts(pdf, layout):
-                return ["Clean text " * 40, "", "Figure 2. Choices by condition\n" + "words here " * 30,
-                        "(cid:3)(cid:4)(cid:5) (cid:6) " * 4, "Body " * 50]
-
-            @staticmethod
-            def table_inventory(pdf):
-                return [{"table": "3", "needs_page_image": True, "caption_page": 5}]
-
-            pages_to_render = staticmethod(lambda t: [t["caption_page"]])
-        sys.modules["paper_tables"] = FakeTables
-        self.addCleanup(sys.modules.pop, "paper_tables", None)
-        pages = sp.plan_pages(Path("paper.pdf"))
-        self.assertEqual([p["needs_image"] for p in pages], [False, True, True, True, True])
-        self.assertEqual(pages[1]["layer"], "scanned")
-        self.assertTrue(pages[2]["figure"])
-        self.assertEqual(pages[3]["layer"], "garbled")
-        self.assertEqual(pages[4]["tables"], ["Table 3"])
-
-    def test_a_picture_of_the_whole_page_is_an_ocr_scan(self):
-        class FakeTables:
-            page_texts = staticmethod(lambda pdf, layout: ["Ordinary words on a page. " * 20, "More words. " * 20])
-            table_inventory = staticmethod(lambda pdf: [])
-            pages_to_render = staticmethod(lambda t: [])
-        sys.modules["paper_tables"] = FakeTables
-        self.addCleanup(sys.modules.pop, "paper_tables", None)
-        real = sp._image_pages
-        sp._image_pages = lambda pdf: ({2}, {1})
-        self.addCleanup(setattr, sp, "_image_pages", real)
-        pages = sp.plan_pages(Path("paper.pdf"))
-        self.assertEqual(pages[0]["layer"], "ocr")
-        self.assertIn("OCR", pages[0]["why"][0])
-        self.assertEqual((pages[1]["layer"], pages[1]["figure"]), ("clean", True))
-
-    def test_ranges(self):
         self.assertEqual(sp._ranges([2, 3, 4, 8, 10, 11]), "2-4,8,10-11")
 
 

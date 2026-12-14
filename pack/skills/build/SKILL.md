@@ -30,21 +30,29 @@ with a project-relative path.
 
 First build step: archive the paper page by page, once. Read paper.pdf in physical page ranges with
 `hs-pdf pages paper.pdf --from N --to M` and save the exact extracted text, retaining page boundaries, as
-sourcetext/paper.txt. Then run `python .opencode/skills/build/source_pages.py plan paper.pdf`: it lists the pages
-whose text layer is not enough (scanned, garbled, a figure, a results table the text layer loses). For those,
-`python .opencode/skills/build/source_pages.py render paper.pdf` writes up to 6 page images at a time; open each
-PNG with the read tool (you can see images) and write sourcetext/pages/paper/page-NNN.md in the format at the top
-of source_pages.py: the page's text, tables as text tables, a plain description of each figure, every section
-tagged with where it came from, unreadable parts listed as unreadable. Clean pages need no page file: their text
-layer is the archive. Wording that will be quoted word for word (stories, questions, prompts, instructions) read
-from an image gets the tag `image-read verbatim` and needs a second, independent reading: give a fresh subagent
-(the task tool) only the PNG path and the section titles, never your transcription, and save its reading as
-page-NNN.second.md with the same titles. `python .opencode/skills/build/source_pages.py check` compares the two
-and lists what is unconfirmed or disputed; look again at a disputed section, never pick one reading silently.
-Later, read the archive (sourcetext/pages/paper/) instead of rendering again; render a page only when the archive
-marks it unconfirmed, disputed or unreadable, or a check points at it. Read authorized supplements the same way.
-Never open a PDF with the read tool (it cannot be sent to the model), and never ask the researcher to export page
-images or to transcribe for you. Never guess unreadable text, signs, labels or cells.
+sourcetext/paper.txt. Then run `python .opencode/skills/build/source_pages.py plan paper.pdf`: it marks the pages
+whose text layer is not enough, by priority. Read the `now` pages (scanned, OCR-scanned or garbled pages before the
+references, results tables the text layer loses) with `python .opencode/skills/build/source_pages.py render
+paper.pdf` (up to 6 page images at a time); open each PNG with the read tool (you can see images) and write
+sourcetext/pages/paper/page-NNN.md in the format at the top of source_pages.py: the page's text, tables as text
+tables, figures described in plain words, every section tagged with where it came from, unreadable parts listed as
+unreadable. Pages of priority `later` (after the references) and `if relevant` (a figure on a clean page) are read
+only when the study needs them (`render --later`, or `render --pages N` for one page). Clean pages need no page
+file: their text layer is the archive. Wording that will be quoted word for word (stories, questions, prompts,
+instructions) read from an image gets the tag `image-read verbatim` and needs a second, independent reading: give a
+fresh subagent (the task tool) only the PNG path and the section titles, never your transcription, and save its
+reading as page-NNN.second.md with the same header and titles. `python .opencode/skills/build/source_pages.py check`
+compares the two and lists what is unconfirmed, disputed or stale; look again at a disputed section, never pick one
+reading silently. Later, read the archive (sourcetext/pages/paper/) instead of rendering again; render a page only
+when the archive marks it unconfirmed, disputed, stale or unreadable, or a check points at it.
+The archive is your working record, not the protocol checks' evidence: `hsenv.checks` compares verbatim protocol
+texts with sourcetext/<source>.txt and its own blind readings (`<source>#second.txt`), and does not read
+sourcetext/pages/. Confirmed archive text tells you what the page prints; it does not by itself satisfy the verbatim
+check. Never cite unconfirmed or disputed archive text as verbatim: transcribe it as `missing` or say what is still
+to be confirmed, and report any `image_unconfirmed` the checks list to the researcher instead of claiming the study is
+done. Read authorized supplements the same way (`--source <name>`). Never open a PDF with the read tool (it cannot
+be sent to the model), and never ask the researcher to export page images or to transcribe for you. Never guess
+unreadable text, signs, labels or cells.
 Use the paper's main results to guide the research overview, including findings outside the runnable scope.
 Save a valid scholarly checkpoint as soon as the studies are identified. Use targeted schema reads
 instead of reading the full protocol schema before the first save. Follow SCHOLARLY.md's evidence

@@ -34,7 +34,8 @@ shows the whole folder as the **Program** explorer and a current protocol-bound 
                             pages/<source>/: the page archive (build/source_pages.py): plan.json, page-NNN.md per page
                             read from its image (text, tables, figure descriptions, each section tagged by origin),
                             page-NNN.second.md independent second readings, index.json. A research record, not a
-                            --source-text file; never published with the study
+                            --source-text file. Kept in the study file and the cloud copy (the researcher's own);
+                            never published to the community (every export route refuses sourcetext/pages/)
   review/                   checks-<date>.json (hsenv.checks reports), fidelity-review-<n>.md, resolutions-<n>.md:
                             the review trail of protocol.json. Never participant data
   runs/<stamp>/             one engine run of protocol.json: run settings, sessions.jsonl, effects/evaluation,

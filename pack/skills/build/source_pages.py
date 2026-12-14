@@ -1,24 +1,29 @@
 #!/usr/bin/env python3
 """The paper's page archive ("整理原文"): what each page says, read once, kept as a research asset.
 
+Run from the project folder:
     python .opencode/skills/build/source_pages.py plan paper.pdf [--source paper]
-    python .opencode/skills/build/source_pages.py render paper.pdf [--source paper]
+    python .opencode/skills/build/source_pages.py render paper.pdf [--source paper] [--later | --pages 8,12]
     python .opencode/skills/build/source_pages.py check [--source paper] [--strict]
 
-plan    decides, page by page, whether the text layer is enough or the page must be read from its image:
-        a scanned page (no text), a garbled text layer, a page with a figure, or a page holding a results
-        table the text layer loses (paper_tables.py). Writes sourcetext/pages/<source>/plan.json and prints
-        how many pages need an image and a rough model cost.
-render  renders the next pages (at most 6) that need an image and have no page file yet, small enough for
-        the hosted model, into .humanstudy/tmp/pages (never synced). Read them, then write their page files.
-check   validates every page file, compares second readings, writes sourcetext/pages/<source>/index.json and
-        lists what is still pending, unconfirmed or disputed. --strict exits 1 while anything is.
+plan    decides, page by page, whether the text layer is enough or the page must be read from its image, and how
+        soon: `now` for pages that carry evidence (a scanned, OCR-scanned or garbled page before the reference list,
+        a page holding a results table the text layer loses), `later` for scanned pages after the references,
+        `if relevant` for a figure on a page whose text layer is fine (describe it only when the study needs it).
+        Writes sourcetext/pages/<source>/plan.json with the PDF's SHA-256 and prints the pages, the projected
+        archive size and a cost estimate (its assumptions are printed with it).
+render  renders, from the same PDF as the plan, the next pages (at most 6) of priority `now` that have no page file
+        yet (--later: also `later`; --pages: exactly these pages, e.g. when the archive turned out unreliable), small
+        enough for the hosted model, into .humanstudy/tmp/pages (never synced). Read them, write their page files.
+check   validates every page file and second reading, compares them, writes sourcetext/pages/<source>/index.json and
+        lists what is pending, unconfirmed, disputed or stale. --strict exits 1 while anything is.
 
 A page file, sourcetext/pages/<source>/page-008.md (physical page numbers, as `hs-pdf pages`):
 
     # Page 8 · paper
+    pdf-sha256: 3f2a9c0d1b7e
     read: image
-    text-layer: garbled
+    text-layer: ocr
 
     ## Text [text-layer]
     ...the page's running text, corrected only where the image shows the text layer is wrong...
@@ -36,19 +41,24 @@ A page file, sourcetext/pages/<source>/page-008.md (physical page numbers, as `h
     ## Unreadable [unreadable]
     - footnote 3, last line (smudged)
 
-Section tags: text-layer, image-read, image-read verbatim, description, unreadable. Nothing else.
-`image-read verbatim` is wording that will be quoted word for word (stories, questions, prompts, instructions).
-It counts as confirmed only when an independent second reading of the same page image
-(page-008.second.md, written by a reader who never saw the first transcription, same headings) agrees after
-whitespace/quote normalisation; otherwise it is unconfirmed (no second reading) or disputed (they differ).
+`pdf-sha256` is the first 12 characters of plan.json's `pdf_sha256`: a reading of another version of the PDF is stale.
+Section tags: text-layer, image-read, image-read verbatim, description, unreadable. Nothing else; at least one section
+(a blank page: `## Blank page [unreadable]` with a line saying so). `image-read verbatim` is wording that will be quoted
+word for word (stories, questions, prompts, instructions). It counts as confirmed only when an independent second
+reading of the same page image (page-008.second.md: its own file, same page, source and pdf-sha256, the same section
+title also tagged `image-read verbatim`, written by a reader who never saw the first transcription) has the same text;
+only whitespace and quote/dash variants are ignored. Otherwise it is unconfirmed (no second reading) or disputed.
 A description is never quoted as the paper's words. Unreadable stays unreadable: never guessed.
+The protocol checks (hsenv) do not read this archive: see the build skill for what confirmation does and does not mean.
 Standard library only, plus pdfplumber / pypdfium2 from the HumanStudy runtime for plan and render.
 """
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
+import tempfile
 import unicodedata
 from pathlib import Path
 
@@ -60,21 +70,84 @@ RENDER_BATCH = 6
 TAGS = ("text-layer", "image-read", "image-read verbatim", "description", "unreadable")
 READ_VALUES = ("text-layer", "image", "text-layer+image")
 LAYER_VALUES = ("clean", "ocr", "garbled", "scanned")
+PRIORITIES = ("now", "later", "if relevant")
 HEADING_RE = re.compile(r"^##\s+(.+?)\s*\[([a-z -]+)\]\s*$")
 TITLE_RE = re.compile(r"^#\s+Page\s+(\d+)\s*·\s*(\S+)\s*$")
-FIELD_RE = re.compile(r"^([a-z-]+):\s*(\S.*?)\s*$")
+FIELD_RE = re.compile(r"^([a-z0-9-]+):\s*(\S.*?)\s*$")
 FIGURE_RE = re.compile(r"(?m)^\s*(?:Figure|FIGURE|Fig\.)\s+\d{1,2}[.:|]?\s")
-# Per-page cost estimate (Claude Haiku 5.5, 0.10/0.50 USD per million tokens): a 150-dpi page image is about
-# 1,600 input tokens with the prompt around it; writing its page file about 900 output tokens. A second
-# reading of a verbatim page costs about the same again.
-IMAGE_PAGE_USD = (2500 * 0.10 + 900 * 0.50) / 1e6
+SOURCE_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")
+# Cost estimate assumptions (printed with the estimate): Claude Haiku 5.5 at 0.10 USD per million input and 0.50 per
+# million output tokens; a 150-dpi page image plus its prompt about 2,500 input tokens; writing its page file about
+# 900 output tokens. A second reading of a verbatim page costs about the same again.
+PRICE_IN, PRICE_OUT, TOKENS_IN, TOKENS_OUT = 0.10, 0.50, 2500, 900
+IMAGE_PAGE_USD = (TOKENS_IN * PRICE_IN + TOKENS_OUT * PRICE_OUT) / 1e6
+# The project's limits for a study file / cloud copy (study-transfer.ts LIMITS): warn near them.
+SYNC_MAX_FILES = 20_000
+
+
+class ArchiveError(SystemExit):
+    pass
+
+
+# --------------------------------------------------------------------------- the project boundary
+
+def _project():
+    return Path.cwd().resolve()
+
+
+def _inside(path):
+    """The resolved path, refused when it leaves the project folder."""
+    root = _project()
+    p = Path(path)
+    resolved = (p if p.is_absolute() else root / p).resolve()
+    if resolved != root and root not in resolved.parents:
+        raise ArchiveError("%s is outside the project folder" % path)
+    return resolved
+
+
+def _no_links(rel):
+    """Refuse a project-relative folder path any of whose existing components is a link."""
+    root = _project()
+    cur = root
+    for part in Path(rel).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ArchiveError("%s is a link; the archive never writes through links" % cur.relative_to(root))
+    return root / rel
 
 
 def _page_dir(source):
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", source):
-        raise SystemExit("source name: letters, digits, '.', '_' or '-' only")
+    if not isinstance(source, str) or not SOURCE_RE.fullmatch(source) or set(source) == {"."}:
+        raise ArchiveError("source name: letters, digits, '_', '-' (and '.' after the first character) only")
     return ROOT / source
 
+
+def _write_atomic(path, text):
+    """Write a file inside the project without following a link at its name: a temporary file, then a replace
+    (which replaces a link itself, never its target)."""
+    folder = _no_links(path.parent)
+    folder.mkdir(parents=True, exist_ok=True)
+    _no_links(path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=".%s." % path.name, suffix=".tmp", dir=str(folder))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, str(folder / path.name))
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# --------------------------------------------------------------------------- planning
 
 def garbled(text):
     """A text layer that cannot be trusted as the page's words: (cid:N) glyph codes, replacement characters,
@@ -90,18 +163,27 @@ def garbled(text):
     return (len(words) >= 20 and singles / len(words) > 0.3) or (len(t) >= 200 and letters / len(t) < 0.45)
 
 
+def _references_start(texts):
+    import paper_tables
+    try:
+        return paper_tables._references_start(texts)
+    except Exception:
+        return len(texts)
+
+
 def plan_pages(pdf):
-    """[{page, chars, layer, figure, tables, needs_image, why}] for every physical page."""
+    """[{page, chars, layer, figure, tables, needs_image, priority, why}] for every physical page."""
     import paper_tables
     texts = paper_tables.page_texts(pdf, layout=False)
     if not texts:
-        raise SystemExit("No text layer could be read and no page count found: is %s a PDF?" % pdf)
+        raise ArchiveError("No text layer could be read and no page count found: is %s a PDF?" % pdf)
     table_pages = {}
     for table in paper_tables.table_inventory(pdf):
         if table.get("needs_page_image"):
             for page in paper_tables.pages_to_render(table):
                 table_pages.setdefault(page, []).append("Table %s" % table["table"])
-    figures, scans = _image_pages(pdf)
+    figures, scans, uninspected = _image_pages(pdf)
+    refs = _references_start(texts)
     out = []
     for index, text in enumerate(texts):
         page = index + 1
@@ -110,49 +192,152 @@ def plan_pages(pdf):
         layer = ("scanned" if len(text.strip()) < 40 else "garbled" if garbled(text)
                  else "ocr" if page in scans else "clean")
         figure = bool(FIGURE_RE.search(text)) or page in figures
-        why = []
+        why, priority = [], None
         if layer != "clean":
             why.append({"ocr": "scanned page: its OCR text layer may misread words", "garbled": "garbled text layer",
                         "scanned": "scanned page without a text layer"}[layer])
-        if figure:
-            why.append("figure")
+            priority = "now" if index < refs else "later"
         if page in table_pages:
             why.append("results table the text layer loses (%s)" % ", ".join(sorted(set(table_pages[page]))))
+            priority = "now"
+        if page in uninspected:
+            why.append("its pictures could not be inspected: look at the page if it may hold a scan or figure")
+            priority = priority or "later"
+        if figure:
+            why.append("figure")
+            priority = priority or "if relevant"
         out.append({"page": page, "chars": len(text.strip()), "layer": layer, "figure": figure,
-                    "tables": sorted(set(table_pages.get(page, []))), "needs_image": bool(why), "why": why})
+                    "tables": sorted(set(table_pages.get(page, []))), "needs_image": bool(why),
+                    "priority": priority, "why": why})
     return out
 
 
 def _image_pages(pdf):
-    """(pages with a figure-sized picture, pages that are a picture of the whole page) via pdfplumber; both empty
-    when pdfplumber is unavailable."""
+    """(figure pages, whole-page scans, pages whose pictures could not be inspected) via pdfplumber. Without
+    pdfplumber nothing is detected (the text-layer tests still run)."""
     try:
         import pdfplumber
     except ImportError:
-        return set(), set()
-    found, scans = set(), set()
+        return set(), set(), set()
+    found, scans, uninspected = set(), set(), set()
     try:
-        with pdfplumber.open(str(pdf)) as doc:
-            for index, page in enumerate(doc.pages):
+        doc = pdfplumber.open(str(pdf))
+    except Exception:
+        return set(), set(), set()
+    with doc:
+        for index, page in enumerate(doc.pages):
+            try:
                 area = float(page.width) * float(page.height) or 1.0
                 shares = []
                 for im in page.images or []:
                     w = abs(float(im.get("x1", 0)) - float(im.get("x0", 0)))
                     h = abs(float(im.get("bottom", 0)) - float(im.get("top", 0)))
                     shares.append(w * h / area)
-                # Scanners often store the printed page as many strips: their total is the page.
-                if sum(shares) > 0.6:
-                    scans.add(index + 1)
-                elif any(x > 0.04 for x in shares):   # logos and rules are smaller
-                    found.add(index + 1)
-    except Exception:
-        return set(), set()
-    return found, scans
+            except Exception:
+                uninspected.add(index + 1)   # one bad page never discards the others' detections
+                continue
+            # Scanners often store the printed page as many strips: their total is the page.
+            if sum(shares) > 0.6:
+                scans.add(index + 1)
+            elif any(x > 0.04 for x in shares):   # logos and rules are smaller
+                found.add(index + 1)
+    return found, scans, uninspected
 
 
-def _sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+def _project_files():
+    n = 0
+    for _, dirs, files in os.walk(str(_project())):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
+        n += len(files)
+    return n
 
+
+def plan(pdf, source):
+    pdf_path = _inside(pdf)
+    if not pdf_path.is_file():
+        raise ArchiveError("No such PDF: %s" % pdf)
+    folder = _page_dir(source)
+    pages = plan_pages(pdf_path)
+    digest = _sha256(pdf_path)
+    old = folder / "plan.json"
+    if old.is_file():
+        try:
+            previous = json.loads(old.read_text("utf-8")).get("pdf_sha256")
+        except Exception:
+            previous = None
+        if previous and previous != digest:
+            existing = sorted(p.name for p in _no_links(folder).glob("page-*.md"))
+            print("The PDF changed since the last plan: %d existing page file(s) are now stale and fail `check` until"
+                  " re-read from the new PDF." % len(existing))
+    rel = pdf_path.relative_to(_project()).as_posix()
+    body = {"source": source, "pdf": rel, "pdf_sha256": digest, "pages": pages}
+    _write_atomic(folder / "plan.json", json.dumps(body, indent=2, ensure_ascii=False) + "\n")
+    need = [p for p in pages if p["needs_image"]]
+    print("%s: %d pages; %d may need their image (%s)." % (source, len(pages), len(need), _ranges([p["page"] for p in need]) or "none"))
+    for pr in PRIORITIES:
+        group = [p for p in need if p["priority"] == pr]
+        if group:
+            print("%s:" % {"now": "read now (evidence)", "later": "later (when needed)",
+                           "if relevant": "only if the study needs the figure"}[pr])
+            for p in group:
+                print("  page %d: %s" % (p["page"], "; ".join(p["why"])))
+    print("Clean text-layer pages need no page file: their `hs-pdf pages` text is the archive.")
+    now = sum(1 for p in need if p["priority"] == "now")
+    print("Estimated model cost of the `now` pages: about %.3f USD; all %d flagged pages about %.3f USD. Assumes Claude "
+          "Haiku 5.5 (%.2f / %.2f USD per million input / output tokens), about %d input and %d output tokens per page;"
+          " second readings of verbatim pages cost about the same again." % (now * IMAGE_PAGE_USD, len(need),
+          len(need) * IMAGE_PAGE_USD, PRICE_IN, PRICE_OUT, TOKENS_IN, TOKENS_OUT))
+    projected = _project_files() + 2 * len(need) + 2
+    if projected > 0.8 * SYNC_MAX_FILES:
+        print("Warning: the project would hold about %d files; a study file or cloud copy holds at most %d."
+              % (projected, SYNC_MAX_FILES))
+    return 0
+
+
+# --------------------------------------------------------------------------- rendering
+
+def _load_plan(source):
+    path = _page_dir(source) / "plan.json"
+    if not (_project() / path).is_file():
+        raise ArchiveError("No plan yet: run `source_pages.py plan <pdf> --source %s` first." % source)
+    return json.loads((_project() / path).read_text("utf-8"))
+
+
+def render(pdf, source, later=False, pages=None):
+    plan_body = _load_plan(source)
+    pdf_path = _inside(pdf)
+    if not pdf_path.is_file() or _sha256(pdf_path) != plan_body.get("pdf_sha256"):
+        raise ArchiveError("%s is not the PDF this plan was made from: run `source_pages.py plan` again." % pdf)
+    total = len(plan_body.get("pages", []))
+    if pages:
+        batch = sorted({int(x) for x in pages})
+        if not batch or batch[0] < 1 or batch[-1] > total or len(batch) > RENDER_BATCH:
+            raise ArchiveError("--pages: 1 to %d pages between 1 and %d" % (RENDER_BATCH, total))
+        rest = 0
+    else:
+        wanted = ("now", "later") if later else ("now",)
+        todo = [e["page"] for e in plan_body["pages"] if e.get("priority") in wanted
+                and not (_project() / page_file(source, e["page"])).is_file()]
+        if not todo:
+            print("Every `%s` page has a page file. Run `source_pages.py check`; render a figure page only when the "
+                  "study needs it (--pages)." % "/".join(wanted))
+            return 0
+        batch, rest = todo[:RENDER_BATCH], len(todo) - min(len(todo), RENDER_BATCH)
+    out = _no_links(RENDER_DIR)
+    try:
+        import hs_pdf_tools
+    except ImportError:
+        raise ArchiveError("The HumanStudy runtime is needed to render pages. Run: hs-pdf render %s --pages %s"
+                           % (pdf, ",".join(map(str, batch))))
+    code = hs_pdf_tools.main(["hs-pdf", "render", str(pdf_path), "--pages", ",".join(map(str, batch)),
+                              "--out", out.relative_to(_project()).as_posix()])
+    if code == 0:
+        print("Write page-NNN.md for each page above (format: the top of source_pages.py; pdf-sha256: %s); %d more "
+              "page(s) after these." % (plan_body["pdf_sha256"][:12], rest))
+    return code
+
+
+# --------------------------------------------------------------------------- checking
 
 def page_file(source, page, second=False):
     return _page_dir(source) / ("page-%03d%s.md" % (page, ".second" if second else ""))
@@ -189,6 +374,10 @@ def parse_page(text):
         errors.append("'read:' must be one of %s" % ", ".join(READ_VALUES))
     if fields.get("text-layer") not in LAYER_VALUES:
         errors.append("'text-layer:' must be one of %s" % ", ".join(LAYER_VALUES))
+    if not re.fullmatch(r"[0-9a-f]{12}", fields.get("pdf-sha256", "")):
+        errors.append("'pdf-sha256:' must be the first 12 characters of plan.json's pdf_sha256")
+    if not sections:
+        errors.append("no section: a page file holds at least one (a blank page: '## Blank page [unreadable]')")
     titles = [s[0] for s in sections]
     for dup in sorted({t for t in titles if titles.count(t) > 1}):
         errors.append("section title used twice: %r" % dup)
@@ -202,68 +391,105 @@ def parse_page(text):
 
 
 def normalise(text):
-    """Comparison form of a transcription: NFKC, unified quotes and dashes, single spaces, hyphenated line
-    breaks joined. Never used to change the stored text."""
-    t = unicodedata.normalize("NFKC", text)
+    """Comparison form of a verbatim transcription: NFC (never NFKC: '10²' is not '102'), curly quotes and dash
+    variants unified, runs of whitespace one space. Hyphens, line-break hyphens, superscripts and every other
+    character count: 're-sign' is not 'resign'. Never used to change the stored text."""
+    t = unicodedata.normalize("NFC", text)
     t = t.replace("‘", "'").replace("’", "'").replace("“", '"').replace("”", '"')
-    t = re.sub(r"[‐-―−]", "-", t)
-    t = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", t)
+    t = re.sub(r"[‒-―−]", "–", t)   # figure/en/em dashes, minus: one dash (hyphens untouched)
     return re.sub(r"\s+", " ", t).strip()
 
 
+def _independent(first, second):
+    """A second reading is its own regular file: never a link, never the same file as the first."""
+    if os.path.islink(str(first)) or os.path.islink(str(second)):
+        return False
+    try:
+        if os.path.samefile(str(first), str(second)):
+            return False
+        a, b = os.stat(str(first)), os.stat(str(second))
+        return (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino)
+    except OSError:
+        return False
+
+
 def check(source, strict=False):
+    root = _project()
     folder = _page_dir(source)
-    plan_path = folder / "plan.json"
-    if not plan_path.is_file():
-        print("No plan yet: run `source_pages.py plan <pdf> --source %s` first." % source)
-        return 1
-    plan = json.loads(plan_path.read_text("utf-8"))
-    problems, pending, unconfirmed, disputed, pages = [], [], [], [], {}
+    plan = _load_plan(source)
+    digest = plan.get("pdf_sha256") or ""
+    pdf = plan.get("pdf")
+    problems, pending, unconfirmed, disputed, stale, pages = [], [], [], [], [], {}
+    try:
+        current = _sha256(_inside(pdf)) if pdf else None
+    except (ArchiveError, OSError):
+        current = None
+    if current is not None and current != digest:
+        problems.append("%s changed since plan.json: run `source_pages.py plan` again and re-read the pages" % pdf)
     for entry in plan.get("pages", []):
         page = entry["page"]
-        path = page_file(source, page)
+        path = root / page_file(source, page)
         if not path.is_file():
-            if entry.get("needs_image"):
+            if entry.get("priority") == "now":
                 pending.append(page)
             continue
+        if path.is_symlink():
+            problems.append("%s: is a link; page files are regular files" % path.relative_to(root))
+            continue
+        rel = path.relative_to(root)
         fields, sections, errors = parse_page(path.read_text("utf-8"))
-        problems += ["%s: %s" % (path, e) for e in errors]
+        problems += ["%s: %s" % (rel, e) for e in errors]
         if fields.get("page") not in (None, page):
-            problems.append("%s: says page %s" % (path, fields.get("page")))
+            problems.append("%s: says page %s" % (rel, fields.get("page")))
         if fields.get("source") not in (None, source):
-            problems.append("%s: says source %s" % (path, fields.get("source")))
-        if entry.get("needs_image") and fields.get("read") == "text-layer":
-            problems.append("%s: this page needs its image (%s) but says 'read: text-layer'" % (path, "; ".join(entry["why"])))
-        second = {}
-        spath = page_file(source, page, second=True)
-        if spath.is_file():
-            sfields, ssections, serrors = parse_page(spath.read_text("utf-8"))
-            problems += ["%s: %s" % (spath, e) for e in serrors]
-            second = {t: body for t, tag, body in ssections}
+            problems.append("%s: says source %s" % (rel, fields.get("source")))
+        if fields.get("pdf-sha256") and fields.get("pdf-sha256") != digest[:12]:
+            stale.append(page)
+            problems.append("%s: read from another version of the PDF (stale): read the page again" % rel)
+        if entry.get("needs_image") and entry.get("priority") != "if relevant" and fields.get("read") == "text-layer":
+            problems.append("%s: this page needs its image (%s) but says 'read: text-layer'" % (rel, "; ".join(entry["why"])))
+        second, second_ok = {}, False
+        spath = root / page_file(source, page, second=True)
+        if spath.exists() or spath.is_symlink():
+            srel = spath.relative_to(root)
+            if not _independent(path, spath):
+                problems.append("%s: not an independent second reading (a link to, or the same file as, the first)" % srel)
+            else:
+                sfields, ssections, serrors = parse_page(spath.read_text("utf-8"))
+                problems += ["%s: %s" % (srel, e) for e in serrors]
+                mismatch = [k for k in ("page", "source", "pdf-sha256") if sfields.get(k) != fields.get(k)]
+                if mismatch:
+                    problems.append("%s: %s differ from the first reading" % (srel, ", ".join(mismatch)))
+                second_ok = not serrors and not mismatch
+                second = {t: body for t, tag, body in ssections if tag == "image-read verbatim"}
         counts = {tag: 0 for tag in TAGS}
         verbatim = []
         for title, tag, body in sections:
             counts[tag] += 1
             if tag != "image-read verbatim":
                 continue
-            other = second.get(title)
-            state = "unconfirmed" if other is None else "confirmed" if normalise(other) == normalise(body) else "disputed"
+            other = second.get(title) if second_ok else None
+            if page in stale or errors:
+                state = "unconfirmed"
+            elif other is None:
+                state = "unconfirmed"
+            else:
+                state = "confirmed" if normalise(other) == normalise(body) else "disputed"
             verbatim.append({"section": title, "state": state})
-            if state == "unconfirmed":
-                unconfirmed.append("page %d: %s" % (page, title))
-            elif state == "disputed":
-                disputed.append("page %d: %s" % (page, title))
+            (unconfirmed if state == "unconfirmed" else disputed if state == "disputed" else []).append(
+                "page %d: %s" % (page, title))
         pages[str(page)] = {"file": path.name, "read": fields.get("read"), "text_layer": fields.get("text-layer"),
                             "sections": counts, "verbatim": verbatim, "sha256": _sha256(path),
-                            "second_reading": spath.name if spath.is_file() else None}
-    index = {"source": source, "pdf": plan.get("pdf"), "pdf_sha256": plan.get("pdf_sha256"),
+                            "second_reading": spath.name if second_ok else None, "stale": page in stale}
+    index = {"source": source, "pdf": pdf, "pdf_sha256": digest,
              "pages_total": len(plan.get("pages", [])), "pages_archived": len(pages),
              "pages_needing_image": sum(1 for e in plan.get("pages", []) if e.get("needs_image")),
-             "pending": pending, "unconfirmed": unconfirmed, "disputed": disputed, "pages": pages}
-    (folder / "index.json").write_text(json.dumps(index, indent=2, ensure_ascii=False) + "\n", "utf-8")
-    print("%s: %d of %d pages archived; %d need an image." % (source, len(pages), index["pages_total"],
-                                                              index["pages_needing_image"]))
-    for label, items in (("problem", problems), ("pending (no page file yet)", pending),
+             "pending": pending, "unconfirmed": unconfirmed, "disputed": disputed, "stale": stale,
+             "problems": len(problems), "pages": pages}
+    _write_atomic(folder / "index.json", json.dumps(index, indent=2, ensure_ascii=False) + "\n")
+    print("%s: %d of %d pages archived; %d may need an image." % (source, len(pages), index["pages_total"],
+                                                                 index["pages_needing_image"]))
+    for label, items in (("problem", problems), ("pending (`now` pages without a page file)", pending),
                          ("unconfirmed verbatim (needs a second, independent reading)", unconfirmed),
                          ("disputed verbatim (the two readings differ: look again, never pick one silently)", disputed)):
         if items:
@@ -275,49 +501,6 @@ def check(source, strict=False):
     if problems:
         return 1
     return 1 if strict and (pending or unconfirmed or disputed) else 0
-
-
-def plan(pdf, source):
-    pdf = Path(pdf)
-    if not pdf.is_file():
-        raise SystemExit("No such PDF: %s" % pdf)
-    pages = plan_pages(pdf)
-    folder = _page_dir(source)
-    folder.mkdir(parents=True, exist_ok=True)
-    need = [p["page"] for p in pages if p["needs_image"]]
-    body = {"source": source, "pdf": pdf.as_posix(), "pdf_sha256": _sha256(pdf), "pages": pages}
-    (folder / "plan.json").write_text(json.dumps(body, indent=2, ensure_ascii=False) + "\n", "utf-8")
-    print("%s: %d pages; %d need their image: %s" % (source, len(pages), len(need), _ranges(need) or "none"))
-    for p in pages:
-        if p["needs_image"]:
-            print("  page %d: %s" % (p["page"], "; ".join(p["why"])))
-    print("Clean text-layer pages are archived from `hs-pdf pages` text (read: text-layer), no image needed.")
-    print("Estimated model cost of the image pages: about %.3f USD (second readings of verbatim pages extra)."
-          % (len(need) * IMAGE_PAGE_USD))
-    return 0
-
-
-def render(pdf, source):
-    folder = _page_dir(source)
-    plan_path = folder / "plan.json"
-    if not plan_path.is_file():
-        raise SystemExit("Run `source_pages.py plan` first.")
-    plan_body = json.loads(plan_path.read_text("utf-8"))
-    todo = [e["page"] for e in plan_body["pages"] if e["needs_image"] and not page_file(source, e["page"]).is_file()]
-    if not todo:
-        print("Every page that needs its image has a page file. Run `source_pages.py check`.")
-        return 0
-    batch = todo[:RENDER_BATCH]
-    try:
-        import hs_pdf_tools
-    except ImportError:
-        raise SystemExit("The HumanStudy runtime is needed to render pages (hs_pdf_tools). Run: hs-pdf render %s --pages %s"
-                         % (pdf, ",".join(map(str, batch))))
-    code = hs_pdf_tools.main(["hs-pdf", "render", str(pdf), "--pages", ",".join(map(str, batch)), "--out", RENDER_DIR.as_posix()])
-    if code == 0:
-        print("Write page-NNN.md for each page above (format: the top of source_pages.py); %d more page(s) after these."
-              % (len(todo) - len(batch)))
-    return code
 
 
 def _ranges(pages):
@@ -334,10 +517,14 @@ def _ranges(pages):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("plan", "render"):
-        p = sub.add_parser(name)
-        p.add_argument("pdf")
-        p.add_argument("--source", default="paper")
+    p = sub.add_parser("plan")
+    p.add_argument("pdf")
+    p.add_argument("--source", default="paper")
+    r = sub.add_parser("render")
+    r.add_argument("pdf")
+    r.add_argument("--source", default="paper")
+    r.add_argument("--later", action="store_true")
+    r.add_argument("--pages", type=lambda s: [int(x) for x in s.split(",") if x.strip()])
     c = sub.add_parser("check")
     c.add_argument("--source", default="paper")
     c.add_argument("--strict", action="store_true")
@@ -345,7 +532,7 @@ def main(argv=None):
     if args.cmd == "plan":
         return plan(args.pdf, args.source)
     if args.cmd == "render":
-        return render(args.pdf, args.source)
+        return render(args.pdf, args.source, args.later, args.pages)
     return check(args.source, args.strict)
 
 
