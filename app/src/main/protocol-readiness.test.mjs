@@ -86,6 +86,8 @@ test('a page-archive export reaches the verbatim check only while its plan and P
   writeFileSync(join(dir, 'paper.pdf'), pdf)
   writeFileSync(exp, mark('0'.repeat(64)))
   assert.ok(!(await names()).includes('paper#second-9'), 'the plan is of another PDF')
+  writeFileSync(exp, mark(sha).replace('source=paper', 'source=other'))
+  assert.ok(!(await names()).includes('paper#second-9'), "the marker's source must be the file's")
   writeFileSync(exp, 'format v3\n# hs-archive-export broken\n')
   assert.ok(!(await names()).includes('paper#second-9'), 'a malformed mark fails closed')
   writeFileSync(exp, 'format v3\np2 | S | text | a reader\'s own reading\n')

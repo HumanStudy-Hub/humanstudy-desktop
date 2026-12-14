@@ -455,11 +455,14 @@ export function archiveMayBeCollected(o: { rel: string; resolved: string | null;
   if (o.sources === 'invalid' || !o.sources || typeof o.sources !== 'object') return false
   const files = (o.sources as { files?: unknown }).files
   if (files !== undefined && !Array.isArray(files)) return false
+  // Paths compare normalised and case-insensitively (a case-insensitive disk opens 'Paper.pdf' as 'paper.pdf').
+  const key = (p: string) => p.split('\\').join('/').replace(/^\.\//, '').normalize('NFC').toLowerCase()
+  const mine = new Set([key(rel), key(real)])
   for (const f of (files as unknown[] | undefined) ?? []) {
     if (!f || typeof f !== 'object') continue
     const e = f as { path?: unknown; sha256?: unknown; private?: unknown; license?: unknown }
-    const same = (typeof e.path === 'string' && [rel, real].includes(e.path.split('\\').join('/')))
-      || (typeof e.sha256 === 'string' && o.sha256 !== undefined && e.sha256 === o.sha256)
+    const same = (typeof e.path === 'string' && mine.has(key(e.path)))
+      || (typeof e.sha256 === 'string' && o.sha256 !== undefined && e.sha256.toLowerCase() === o.sha256)
     if (same && (e.private === true || e.license === 'researcher-supplied')) return false
   }
   return true

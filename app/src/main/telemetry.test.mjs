@@ -1294,4 +1294,9 @@ await test('a source archive is collected only when its plan names a resolved pr
   assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: 'invalid' }), false)
   assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: 'x' } }), false)
   assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'paper.pdf', license: 'CC-BY-4.0' }] } }), true)
+  // case-insensitive, normalised path match (a case-insensitive disk), and an upper-case hash
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'Paper.PDF', private: true }] } }), false)
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: './paper.pdf', private: true }] } }), false)
+  assert.equal(ok({ rel: 'café.pdf', resolved: 'café.pdf', sources: { files: [{ path: 'cafe\u0301.pdf', private: true }] } }), false)
+  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'x.pdf', sha256: sha.toUpperCase(), private: true }] } }), false)
 })

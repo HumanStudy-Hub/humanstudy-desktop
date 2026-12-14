@@ -550,6 +550,26 @@ class ExportSafety(unittest.TestCase):
         self.confirm("bold | text")
         self.assertFalse(self.export.exists())
 
+    def test_only_an_exact_marker_is_ours(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        for second in ("# hs-archive-export v1", "# hs-archive-export v1 source=paper pdf=abc",
+                       "# hs-archive-export v1 source=other pdf=%s" % SHA, "# hs-archive-export v1 source=paper pdf=%s extra" % SHA,
+                       "  # hs-archive-export v1 source=paper pdf=%s" % SHA):
+            self.export.write_text("format v3\n%s\np2 | x | text | keep\n" % second, "utf-8")
+            self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"), second)
+            self.assertIn("keep", self.export.read_text("utf-8"))
+        self.export.write_text("format v3\n# hs-archive-export v1 source=paper pdf=%s\n" % SHA, "utf-8")
+        self.assertIsNone(sp.clear_readings("paper"))
+        self.assertFalse(self.export.exists())
+
+    def test_hsenv_markup_is_never_exported(self):
+        # '[value red: blue]' is hsenv reader syntax: exported as is it would confirm 'Choose blue now.'
+        for story in ("Choose [value red: blue] now.", "Choose [uncertain] now.", "bold | text"):
+            self.confirm(story)
+            self.assertFalse(self.export.exists(), story)
+        self.confirm("Choose [the] red one.")   # a bracket hsenv keeps as printed text round-trips
+        self.assertEqual(self.export.exists(), sp._round_trips(2, "p2 | Story A | text | Choose [the] red one.", "Choose [the] red one."))
+
     def test_replanning_removes_the_export(self):
         self.confirm()
         self.assertTrue(self.export.exists())

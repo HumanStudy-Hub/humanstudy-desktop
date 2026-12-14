@@ -286,12 +286,14 @@ export async function heldSources(project: string): Promise<Set<string>> {
 /** False for a page-archive export (source_pages.py: line 2 '# hs-archive-export v1 source=<s> pdf=<sha256>') whose
  *  source's plan.json or PDF no longer matches it: a stale export never reaches the verbatim checks. Every other file,
  *  including a reader's own unmarked reading, is unaffected. Anything unreadable about a marked export: false. */
-export async function currentArchiveExport(project: string, file: string): Promise<boolean> {
+export async function currentArchiveExport(project: string, file: string, name?: string): Promise<boolean> {
   const head = await readFile(file, 'utf8').then((t) => t.split('\n', 2)[1] ?? '').catch(() => null)
   if (head === null) return false
   const m = /^# hs-archive-export v1 source=([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}) pdf=([0-9a-f]{64})\s*$/.exec(head)
   if (!head.startsWith('# hs-archive-export')) return true
   if (!m) return false
+  // The marker's source must be the one the file is named for: '<source>#second-9'.
+  if (name !== undefined && name !== `${m[1]}#second-9`) return false
   try {
     const plan = JSON.parse(await readFile(join(project, 'sourcetext', 'pages', m[1], 'plan.json'), 'utf8')) as { pdf?: unknown; pdf_sha256?: unknown }
     if (plan.pdf_sha256 !== m[2] || typeof plan.pdf !== 'string') return false
@@ -311,7 +313,7 @@ export async function sourceTextArgs(project: string): Promise<string[]> {
     if (!d.name.endsWith('.txt') || d.name.length <= 4) continue
     const real = await realpath(join(dir, d.name)).catch(() => null)
     if (!real || !real.startsWith(root + sep)) continue
-    if (!await currentArchiveExport(project, real)) continue
+    if (!await currentArchiveExport(project, real, d.name.slice(0, -4))) continue
     args.push('--source-text', `${d.name.slice(0, -4)}=${real}`)
   }
   return args

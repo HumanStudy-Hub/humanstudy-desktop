@@ -60,6 +60,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import unicodedata
@@ -617,16 +618,53 @@ def _export_path(source):
     return _project() / "sourcetext" / (EXPORT_NAME % source)
 
 
-def _ours(path):
-    """True for a regular file (no link) whose second line carries the export mark."""
-    if path.is_symlink() or not path.is_file():
+EXPORT_MARK_RE = re.compile(r"# hs-archive-export v1 source=([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}) pdf=([0-9a-f]{64})")
+
+
+def _read_mark(path):
+    """(inode, device, marker match) of a regular file read without following a link, or None (no file, a link, not a
+    regular file, unreadable). The marker is line 2 and must match EXPORT_MARK_RE exactly."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        with os.fdopen(os.dup(fd), "rb") as f:
+            head = f.read(4096).decode("utf-8", "replace").split("\n")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    m = EXPORT_MARK_RE.fullmatch(head[1].rstrip("\r")) if len(head) > 1 else None
+    return st.st_ino, st.st_dev, m
+
+
+def _ours(path, source):
+    """True when the file at path is this archive's export: a regular file (not a link) whose line 2 is the exact
+    marker naming this source."""
+    if path.is_symlink():
+        return False
+    got = _read_mark(path)
+    return bool(got and got[2] and got[2].group(1) == source)
+
+
+def _remove_if_ours(path, source):
+    """Unlink path only if, right before the unlink, it is still the same marked regular file."""
+    got = _read_mark(path)
+    if not got or not got[2] or got[2].group(1) != source:
         return False
     try:
-        with open(str(path), encoding="utf-8", errors="replace") as f:
-            f.readline()
-            return f.readline().startswith(EXPORT_MARK)
+        st = os.lstat(str(path))
     except OSError:
+        return True   # already gone
+    if not stat.S_ISREG(st.st_mode) or (st.st_ino, st.st_dev) != got[:2]:
         return False
+    os.unlink(str(path))
+    return True
 
 
 def clear_readings(source):
@@ -634,44 +672,50 @@ def clear_readings(source):
     path = _export_path(source)
     if not (path.exists() or path.is_symlink()):
         return None
-    if not _ours(path):
+    _no_links(path.parent)
+    if path.is_symlink() or not _remove_if_ours(path, source):
+        if not (path.exists() or path.is_symlink()):
+            return None
         return ("sourcetext/%s was not written by source_pages.py: left untouched, and the archive's confirmed pages "
                 "are not exported while it is there (rename it to the next free #second-<k> name)" % path.name)
-    _no_links(path.parent)
-    os.unlink(str(path))
     return None
 
 
-_STYLE_OK = None
+_HSENV = None
 
 
-def _style_field_ok(text):
-    """hsenv's own test of whether text before a '|' would be read as a style field; None when hsenv is unavailable."""
-    global _STYLE_OK
-    if _STYLE_OK is None:
-        _STYLE_OK = False
+def _hsenv():
+    """hsenv's checks module (the engine the protocol checks run), or None when it cannot be imported."""
+    global _HSENV
+    if _HSENV is None:
+        _HSENV = False
         here = Path(__file__).resolve()
         for cand in (_project() / ".opencode" / "hsenv", here.parents[2] / "runtime" / "hsenv", here.parents[2] / "hsenv"):
             if (cand / "hsenv" / "checks.py").is_file() and str(cand) not in sys.path:
                 sys.path.insert(0, str(cand))
         try:
             from hsenv import checks as _hc   # noqa: E402
-            _STYLE_OK = (_hc._style_field_ok, _hc._norm)
-        except Exception:  # noqa: BLE001 - without hsenv, any '|' makes a page unsafe to export
-            _STYLE_OK = False
-    if not _STYLE_OK:
-        return None
-    ok, norm = _STYLE_OK
-    return bool(ok(norm(text)))
+            _HSENV = _hc
+        except Exception:  # noqa: BLE001 - without hsenv, text with markup characters is not exported
+            _HSENV = False
+    return _HSENV or None
 
 
-def _line_safe(field):
-    """A paragraph reaches hsenv unchanged only if hsenv reads all of it as content: no '|' at all, or a first piece
-    hsenv would not take for a style field."""
-    if "|" not in field:
-        return True
-    style = _style_field_ok(field.split("|", 1)[0])
-    return style is False
+def _round_trips(page, line, field):
+    """True when hsenv reads the exported line back as exactly this text: one plain `text` line on the page, no style
+    field, and its content (after hsenv strips its reader marks, [value …], style fields and pipes) equal to the
+    wording. Without hsenv, only text free of its markup characters ('[', ']', '|') is exported."""
+    hc = _hsenv()
+    if hc is None:
+        return not any(ch in field for ch in "[]|")
+    try:
+        rows = hc._reading_lines_c(line, frozenset([page]), (), True)
+        if len(rows) != 1:
+            return False
+        row = rows[0]
+        return row["kind"] == "text" and not row["style"] and set(row["fields"]) == {hc._norm(field)}
+    except Exception:  # noqa: BLE001 - anything hsenv cannot read is left out
+        return False
 
 
 def write_readings(source, digest, confirmed):
@@ -692,22 +736,37 @@ def write_readings(source, digest, confirmed):
                 field = " ".join(paragraph.split())
                 if not field:
                     continue
-                if not _line_safe(field):
+                line = "p%d | %s | text | %s" % (page, screen, field)
+                if not _round_trips(page, line, field):
                     out = None
                     break
-                out.append("p%d | %s | text | %s" % (page, screen, field))
+                out.append(line)
             if out is None:
                 break
         if out:
             lines += out
             written += len(by_page[page])
-    if not lines or path.exists() or path.is_symlink():
+    if not lines or not re.fullmatch(r"[0-9a-f]{64}", digest or ""):
         return 0
     head = ["format v3 · archive export",
             "%s source=%s pdf=%s" % (EXPORT_MARK, source, digest),
             "# Written by source_pages.py check from confirmed second readings of sourcetext/pages/%s/. Removed and "
             "rewritten on every check; never edit by hand." % source]
-    _write_atomic(path, "\n".join(head + lines) + "\n")
+    folder = _no_links(path.parent)
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".%s." % path.name, suffix=".tmp", dir=str(folder))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(head + lines) + "\n")
+        # Replace only nothing, or our own export (re-checked right before the replace): never a reader's file.
+        if (path.exists() or path.is_symlink()) and (path.is_symlink() or not _ours(path, source)):
+            os.unlink(tmp)
+            return 0
+        os.replace(tmp, str(path))
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
     return written
 
 
