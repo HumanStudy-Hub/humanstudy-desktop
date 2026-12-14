@@ -774,6 +774,8 @@ const ROWS: Row[] = [
   ['settings.projects_folder', 'Projects folder', '项目文件夹'],
   ['settings.projects_folder_hint', 'Where new projects are created.', '新项目创建的位置。'],
   ['settings.change', 'Change…', '更改…'],
+  ['chat.model_fixed', 'The assistant uses this model. It can read the paper and its page images.', '助手使用这个模型，可以读取论文和页面图像。'],
+  ['settings.model_fixed', 'The assistant uses {model}. It reads the paper, including rendered page images of its tables and materials.', '助手使用 {model}，会读取论文，包括表格和材料页面的渲染图像。'],
   ['settings.models_lead', 'Your Hub account connects you to hosted models.', '通过 Hub 账户使用托管模型。'],
   ['settings.default_model', 'Default model', '默认模型'],
   ['settings.model_sonnet', 'recommended for building studies', '推荐用于构建研究'],

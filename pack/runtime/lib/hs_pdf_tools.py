@@ -196,13 +196,16 @@ def hs_pdf(argv: list[str]) -> int:
         "Usage:\n"
         "  hs-pdf pages paper.pdf [--from N] [--to N] [--layout]   text, one '=== page N ===' block per page\n"
         "  hs-pdf info paper.pdf                                   page count and metadata\n"
-    )
+        "  hs-pdf render paper.pdf --pages 8,19-22 [--out DIR]     PNG images of those pages (at most %d per call)\n"
+    ) % RENDER_MAX
     if not argv or argv[0] in ("-h", "--help", "help"):
         sys.stdout.write(usage)
         return 0 if argv else 2
     cmd, rest = argv[0], argv[1:]
     if cmd == "info":
         return pdfinfo(rest)
+    if cmd == "render":
+        return render(rest)
     if cmd != "pages":
         raise ToolError(f"Error: unknown command '{cmd}'\n{usage}")
     path, first, last, layout = None, None, None, False
@@ -248,6 +251,86 @@ def hs_pdf(argv: list[str]) -> int:
             f"hs-pdf: no text on page(s) {shown}: scanned or image-only. OCR is not available in this runtime; "
             "say so to the researcher instead of guessing the content.\n"
         )
+    return 0
+
+
+RENDER_MAX = 6  # the hosted model accepts a few pictures per request; read a table a few pages at a time
+RENDER_DIR = os.path.join(".humanstudy", "tmp", "pages")
+
+
+def _page_list(spec: str) -> list[int]:
+    pages: list[int] = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        a, _, b = part.partition("-")
+        try:
+            lo, hi = int(a), int(b or a)
+        except ValueError:
+            raise ToolError(f"Error: --pages takes page numbers such as 8,19-22, not '{spec}'") from None
+        if lo < 1 or hi < lo:
+            raise ToolError(f"Error: bad page range '{part}'")
+        pages.extend(range(lo, hi + 1))
+    return sorted(set(pages))
+
+
+def render(rest: list[str]) -> int:
+    """Write the chosen physical pages as PNG files the assistant can open and look at."""
+    path, spec, out, dpi = None, None, RENDER_DIR, 150
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--pages", "--out", "--dpi"):
+            if i + 1 >= len(rest):
+                raise ToolError(f"Error: {a} needs a value")
+            v = rest[i + 1]
+            if a == "--pages":
+                spec = v
+            elif a == "--out":
+                out = v
+            else:
+                try:
+                    dpi = max(72, min(220, int(v)))
+                except ValueError:
+                    raise ToolError("Error: --dpi needs a number") from None
+            i += 2
+            continue
+        if a.startswith("-"):
+            raise ToolError(f"Error: unknown option {a}")
+        if path is not None:
+            raise ToolError("Error: give one PDF")
+        path = a
+        i += 1
+    if path is None or not spec:
+        raise ToolError("Usage: hs-pdf render paper.pdf --pages 8,19-22 [--out DIR]")
+    if not os.path.isfile(path):
+        raise ToolError(f"Error: Couldn't open file '{path}'.")
+    here = os.path.realpath(os.getcwd())
+    target_dir = os.path.realpath(out)
+    if target_dir != here and not target_dir.startswith(here + os.sep):
+        raise ToolError("Error: --out must be a folder inside the project")
+    pages = _page_list(spec)
+    if len(pages) > RENDER_MAX:
+        raise ToolError(f"Error: {len(pages)} pages asked; render at most {RENDER_MAX} per call and read them "
+                        "before rendering more (the model accepts only a few pictures at a time)")
+    import pypdfium2 as pdfium
+
+    os.makedirs(out, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    doc = pdfium.PdfDocument(path)
+    try:
+        n = len(doc)
+        missing = [p for p in pages if p > n]
+        if missing:
+            raise ToolError(f"Error: {path} has {n} pages; no page {', '.join(map(str, missing))}")
+        for p in pages:
+            target = os.path.join(out, f"{stem}-page-{p:03d}.png")
+            doc[p - 1].render(scale=dpi / 72).to_pil().save(target)
+            _write(f"page {p}: {target}\n", "-")
+    finally:
+        doc.close()
+    _write("Open each file with the read tool to look at the page. Numbers are physical pages (as in hs-pdf pages).\n", "-")
     return 0
 
 

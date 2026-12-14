@@ -30,7 +30,12 @@ with a project-relative path.
 
 Read paper.pdf in physical page ranges with `hs-pdf pages paper.pdf --from N --to M`. Save the exact extracted
 text, retaining page boundaries, as sourcetext/paper.txt. Read relevant authorized supplements similarly.
-Inspect page images for tables the text layer loses. Never guess unreadable text, signs, labels or cells.
+Look at the page itself whenever the text layer is garbled, loses a table, a sign or a layout, or when a text
+must be transcribed word for word: `hs-pdf render paper.pdf --pages 8,19-22` writes PNG files (at most 6 pages
+per call; the same physical page numbers as `hs-pdf pages`), then open each PNG with the read tool and read
+it. You can see images. Never open a PDF with the read tool (it cannot be sent to the model), and never ask the
+researcher to export page images or to transcribe for you: render the pages yourself, a few at a time, and
+write down what you read before rendering more. Never guess unreadable text, signs, labels or cells.
 Use the paper's main results to guide the research overview, including findings outside the runnable scope.
 Save a valid scholarly checkpoint as soon as the studies are identified. Use targeted schema reads
 instead of reading the full protocol schema before the first save. Follow SCHOLARLY.md's evidence

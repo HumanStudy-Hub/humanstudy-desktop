@@ -77,6 +77,9 @@ export const BUILD_MODEL = 'anthropic/claude-sonnet-5.5'
  *  (packages/opencode/src/config/humanstudy.ts in HumanStudy-Hub/opencode). Any other hosted model
  *  the server offers is declared in the inline config. */
 const BAKED_HOSTED_MODELS = ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash']
+/** Hosted models that cannot see images: participants only, never the assistant (it reads rendered paper pages). */
+const TEXT_ONLY_MODELS = ['deepseek/deepseek-v4.1-flash']
+const agentCapable = (id: string): boolean => !TEXT_ONLY_MODELS.includes(id) && !id.startsWith('deepseek/')
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -216,6 +219,8 @@ export class OpencodeKernel implements Kernel {
     // An empty provider means "do not force a model" (no hosted access and no dev key).
     this.provider = opts.provider ?? process.env.HUMANSTUDY_PROVIDER ?? DEFAULT_PROVIDER
     this.model = opts.model ?? process.env.HUMANSTUDY_MODEL ?? DEFAULT_MODEL
+    // A saved text-only choice from an older version would leave the assistant unable to read page images.
+    if (this.provider === HOSTED_PROVIDER && !agentCapable(this.model)) this.model = DEFAULT_MODEL
     let offers: unknown
     try { offers = JSON.parse(process.env.HUMANSTUDY_HOSTED_MODELS ?? '[]') } catch { /* use known models */ }
     this.hostedModels = [...new Set([this.model, BUILD_MODEL,
@@ -376,7 +381,7 @@ export class OpencodeKernel implements Kernel {
 
   private hostedBuildModel(allowed: string[], explicit?: string): { providerID: string; modelID: string } {
     if (explicit && !allowed.includes(explicit)) throw new Error('This account cannot use the selected hosted model. Choose an available model and retry the Build.')
-    const modelID = explicit ?? [BUILD_MODEL, ...this.hostedModels, ...BAKED_HOSTED_MODELS].find(model => allowed.includes(model))
+    const modelID = explicit ?? [BUILD_MODEL, ...this.hostedModels, ...BAKED_HOSTED_MODELS].find(model => agentCapable(model) && allowed.includes(model))
     if (!modelID) throw new Error('No hosted Build model is available for this account. Check your hosted allowance and try again.')
     return { providerID: HOSTED_PROVIDER, modelID }
   }
@@ -818,7 +823,10 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       permission: { edit: 'ask', bash: BASH_PERMISSION, external_directory: 'ask' },
     }
     if (this.provider === HOSTED_PROVIDER) {
+      // Researchers do not choose models: only the HumanStudy provider, and only models that can see images.
+      cfg.enabled_providers = [HOSTED_PROVIDER]
       cfg.provider = { [HOSTED_PROVIDER]: { ...(transport ? { options: { baseURL: transport.baseURL, apiKey: transport.token } } : {}),
+        whitelist: this.hostedModels.filter(agentCapable),
         models: Object.fromEntries(this.hostedModels.map(id => [id, {
           ...(!BAKED_HOSTED_MODELS.includes(id) ? { name: id, tool_call: true } : {}),
           variants: { 'humanstudy-recovery': { reasoningEffort: 'low' } },
