@@ -656,6 +656,8 @@ def _read_mark(path):
         second = lines[1].decode("utf-8")
     except UnicodeDecodeError:
         return st.st_ino, st.st_dev, None
+    if second.endswith("\r"):   # a CRLF line (a Windows editor or checkout)
+        second = second[:-1]
     return st.st_ino, st.st_dev, EXPORT_MARK_RE.fullmatch(second)
 
 
@@ -674,10 +676,48 @@ def _link_back(src, dst):
         os.link(str(src), str(dst))
 
 
+def _keep_unique(moved, path):
+    """Keep the moved file under a new unique name next to path (never over an existing file); returns that name."""
+    stem = path.name[:-4] if path.name.endswith(".txt") else path.name
+    for _ in range(5):
+        kept = path.parent / ("%s.kept-%d-%d-%s.txt" % (stem, int(time.time()), os.getpid(), uuid.uuid4().hex[:8]))
+        try:
+            _link_back(moved, kept)   # fails if the name exists: nothing is overwritten
+            os.unlink(str(moved))
+            return kept.name
+        except FileExistsError:
+            continue
+        except OSError:
+            if not (kept.exists() or kept.is_symlink()):
+                os.rename(str(moved), str(kept))   # a folder or a link cannot be hard-linked: move it (unique name)
+                return kept.name
+    raise ArchiveError("could not keep %s under a free name; it is at %s" % (path.name, moved.name))
+
+
+def _put_back(moved, path):
+    """Return the moved entry to path if path is free (hard link, which never overwrites; a folder or link by rename
+    when the name is still free), else keep it under a unique .kept- name. Never leaves the .aside- name behind.
+    Returns (how, name) as _take_aside does."""
+    try:
+        _link_back(moved, path)
+        os.unlink(str(moved))
+        return "kept", None
+    except FileExistsError:
+        pass
+    except OSError:
+        if not (path.exists() or path.is_symlink()):
+            try:
+                os.rename(str(moved), str(path))
+                return "kept", None
+            except OSError:
+                pass
+    return "renamed", _keep_unique(moved, path)
+
+
 def _take_aside(path, source):
     """Atomically move whatever is at path to a unique hidden name in the same folder, then decide on the moved file:
     ('ours', moved) for this archive's export (the caller removes it), ('kept', None) when it is not ours and was put
-    back at path, ('renamed', name) when it is not ours and path was taken meanwhile (kept under name), or
+    back at path, ('renamed', name) when it is not ours and path was taken meanwhile (kept under a unique name), or
     ('absent', None). Ownership is decided on the moved file, which nothing else names, so a file written at path
     in the meantime is never removed. Residual risk: a writer that held path open writes into the moved file; that
     file is still checked for the marker before it is removed."""
@@ -689,15 +729,7 @@ def _take_aside(path, source):
     got = _read_mark(moved)
     if got and got[2] and got[2].group(1) == source:
         return "ours", moved
-    try:
-        _link_back(moved, path)
-        os.unlink(str(moved))
-        return "kept", None
-    except FileExistsError:
-        kept = path.parent / ("%s.kept-%d.txt" % (path.name[:-4] if path.name.endswith(".txt") else path.name,
-                                                   int(time.time())))
-        os.rename(str(moved), str(kept))
-        return "renamed", kept.name
+    return _put_back(moved, path)
 
 
 def _not_ours(path, how, name):
@@ -798,7 +830,7 @@ def write_readings(source, digest, confirmed):
     folder.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".%s." % path.name, suffix=".tmp", dir=str(folder))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:   # LF on every system
             f.write("\n".join(head + lines) + "\n")
         # Only over nothing or our own export: an existing file is moved aside and judged there (atomic), never
         # replaced in place; the new file is then linked in, which fails if anything took the name meanwhile.

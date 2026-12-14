@@ -578,7 +578,8 @@ class ExportSafety(unittest.TestCase):
         self.export.write_text("format v3\np2 | x | text | a reader's reading\n", "utf-8")
         real = sp._link_back
         def taken(src, dst):
-            Path(dst).write_text("format v3\np2 | x | text | written meanwhile\n", "utf-8")
+            if str(dst).endswith("#second-9.txt") and not Path(dst).exists():
+                Path(dst).write_text("format v3\np2 | x | text | written meanwhile\n", "utf-8")
             return real(src, dst)
         sp._link_back = taken
         try:
@@ -591,6 +592,40 @@ class ExportSafety(unittest.TestCase):
         self.assertIn("a reader's reading", kept[0].read_text("utf-8"))
         self.assertIn("written meanwhile", self.export.read_text("utf-8"))
         self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name])
+
+    def test_kept_names_never_collide(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        real = sp._link_back
+        def taken(src, dst):
+            if str(dst).endswith("#second-9.txt"):
+                raise FileExistsError(dst)
+            return real(src, dst)
+        sp._link_back = taken
+        try:
+            for i in range(3):   # within the same second
+                self.export.write_text("format v3\np2 | x | text | reader %d\n" % i, "utf-8")
+                self.assertIn("kept as", sp.clear_readings("paper"))
+        finally:
+            sp._link_back = real
+        kept = sorted(p.read_text("utf-8") for p in Path("sourcetext").iterdir() if ".kept-" in p.name)
+        self.assertEqual(len(kept), 3)
+        self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name])
+
+    def test_a_folder_at_the_export_name_is_put_back(self):
+        self.export.mkdir(parents=True)
+        (self.export / "inside.txt").write_text("x", "utf-8")
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        self.assertTrue(self.export.is_dir())
+        self.assertTrue((self.export / "inside.txt").exists())
+        self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name])
+
+    def test_crlf_marker_is_ours_and_export_is_lf(self):
+        self.confirm()
+        raw = self.export.read_bytes()
+        self.assertNotIn(b"\r\n", raw)
+        self.export.write_bytes(raw.replace(b"\n", b"\r\n"))
+        self.assertIsNone(sp.clear_readings("paper"))
+        self.assertFalse(self.export.exists())
 
     def test_creating_never_overwrites_a_file_that_appeared(self):
         real = sp._link_back

@@ -613,8 +613,9 @@ export function onThreadCapture(c: Capture): void {
 // ---- project snapshots: program.json versions and agent-written files --------------------
 const TEXT_EXTS = new Set(['txt', 'md', 'json', 'csv', 'tsv', 'html', 'htm', 'py', 'r', 'js', 'ts', 'tex', 'bib', 'yaml', 'yml', 'xml', 'svg', 'qmd', 'rmd', 'css', 'sql', 'jl', 'do', 'sps', 'ipynb', 'log', 'toml', 'ini'])
 const WATCHED_DIRS = /^(artifacts|exports|package)\//
-/** The per-page source archive (pack/skills/build/source_pages.py): page files, second readings, plan and index. */
-const SOURCE_ARCHIVE = /^sourcetext\/pages\/[^/]+\/(?:page-\d{3,}(?:\.second)?\.md|plan\.json|index\.json)$/
+/** The per-page source archive (pack/skills/build/source_pages.py): page files and second readings (never plan.json or
+ *  index.json, summaries that can name sections of an earlier PDF). */
+const SOURCE_ARCHIVE = /^sourcetext\/pages\/[^/]+\/page-\d{3,}(?:\.second)?\.md$/
 const programState = new Map<string, { hash: string; json: unknown; version: number }>()
 const fileHashes = new Map<string, string>()
 const fileVersions = new Map<string, { revision: string; ordinal: number }>()
