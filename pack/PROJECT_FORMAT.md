@@ -39,8 +39,8 @@ shows the whole folder as the **Program** explorer and a current protocol-bound 
                             --source-text file. Kept in the study file and the cloud copy (the researcher's own);
                             never published to the community (every export route refuses sourcetext/pages/).
                             Its page files and second readings are also research content when the researcher agreed
-                            to research data (only those of the plan's current PDF; not for a published Library study,
-                            nor an archive of private material)
+                            to research data, exactly when the PDF they were read from is itself collected as a source
+                            and they carry that PDF's current pdf-sha256
   review/                   checks-<date>.json (hsenv.checks reports), fidelity-review-<n>.md, resolutions-<n>.md:
                             the review trail of protocol.json. Never participant data
   runs/<stamp>/             one engine run of protocol.json: run settings, sessions.jsonl, effects/evaluation,

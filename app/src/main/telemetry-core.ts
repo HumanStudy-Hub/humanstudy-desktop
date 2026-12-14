@@ -445,72 +445,19 @@ export const mayCaptureProgram = (o: { actual: string; root: string; published: 
  *  - `sha256`: the PDF's content hash.
  *  Never an archive of private material (by either path), a study file, or a file SOURCE.json marks private or
  *  researcher-supplied (by path or by content hash). */
-/** check_materials.py norm_rel: '\\' to '/', posixpath.normpath, leading '/' removed, '.' to ''. */
-function normRel(rel: string): string {
-  const p = rel.split('\\').join('/')
-  if (!p) return ''
-  const abs = p.startsWith('/')
-  const out: string[] = []
-  for (const part of p.split('/')) {
-    if (part === '' || part === '.') continue
-    if (part === '..') { if (out.length && out[out.length - 1] !== '..') out.pop(); else if (!abs) out.push('..'); continue }
-    out.push(part)
-  }
-  const n = out.join('/')
-  return n === '.' ? '' : n
+/** The project files research capture collects as sources (the same rule as noteFsChange): the paper and anything
+ *  under sources/, never an annotation file. */
+export const isCapturedSourcePath = (rel: string): boolean => {
+  const r = rel.split('\\').join('/')
+  return !r.endsWith('.annotations.json') && (r === 'paper.pdf' || r.startsWith('sources/'))
 }
 
-/** check_materials.py OPEN_LICENSE. */
-const OPEN_LICENCE = /^(?:CC-BY(?:-(?:NC|ND|SA))*(?:-[1-4]\.0)?|CC0-1\.0|CC0|PDDL-1\.0|ODC-By-1\.0|ODbL-1\.0|MIT|Apache-2\.0|BSD-[23]-Clause|GPL-[23]\.0(?:-only|-or-later)?|LGPL-[23]\.[01](?:-only|-or-later)?|MPL-2\.0|Unlicense|public-domain)$/i
-
-export function archiveMayBeCollected(o: { rel: string; resolved: string | null; sources?: unknown; sha256?: string }): boolean {
-  const rel = o.rel.split('\\').join('/')
-  if (!rel || rel.startsWith('/') || /^[A-Za-z]:/.test(rel) || rel.startsWith('//') || /(?:^|\/)\.\.(?:\/|$)/.test(rel)) return false
-  if (o.resolved === null) return false
-  const real = o.resolved.split('\\').join('/')
-  for (const p of [rel, real]) if (PRIVATE_MATERIAL.test(decoded(p)) || STUDY_PACKAGE.test(decoded(p))) return false
-  // check_materials.py private_paths: sources/researcher/** and sources/private/** (above), every SOURCE.json entry
-  // with licence researcher-supplied or "private": true, and every other file under sources/ (outside sources/open/)
-  // without a recorded open licence (unlicensed_files). The paper outside sources/ follows the same rule as there.
-  if (o.sources !== undefined && (o.sources === 'invalid' || !o.sources || typeof o.sources !== 'object')) return false
-  const files = o.sources === undefined ? [] : (o.sources as { files?: unknown }).files
-  if (files !== undefined && !Array.isArray(files)) return false
-  // Paths compare as normalised POSIX paths ('.' segments and repeated slashes collapsed), NFC and lower case (a
-  // case-insensitive disk opens 'Paper.pdf' as 'paper.pdf'). A path that still holds '..' matches anything.
-  const key = (p: string): string | null => {
-    const parts = p.split('\\').join('/').normalize('NFC').toLowerCase().split('/').filter((x) => x !== '' && x !== '.')
-    return parts.includes('..') ? null : parts.join('/')
-  }
-  const mine = new Set([key(rel), key(real)])
-  // Granting mirrors check_materials.py unlicensed_files exactly: its record for the file's own path (norm_rel: POSIX
-  // normpath, case as on disk; the LAST record for a path wins) must carry an open licence. Refusing is broader:
-  // any record matching case-insensitively or by hash that is private or researcher-supplied.
-  let last: { license?: unknown } | undefined
-  for (const f of (files as unknown[] | undefined) ?? []) {
-    if (!f || typeof f !== 'object') continue
-    const e = f as { path?: unknown; sha256?: unknown; private?: unknown; license?: unknown }
-    const k = typeof e.path === 'string' ? key(e.path) : undefined
-    const same = (k === null || (k !== undefined && mine.has(k)))
-      || (typeof e.sha256 === 'string' && o.sha256 !== undefined && e.sha256.toLowerCase() === o.sha256)
-    const licence = typeof e.license === 'string' ? e.license.trim().toLowerCase() : ''
-    if (same && (e.private === true || licence === 'researcher-supplied')) return false
-    if (typeof e.path === 'string' && normRel(e.path) === real) last = e
-  }
-  // Which files need a licence: check_materials.py works on the path as on disk ('sources/' and 'sources/open/'
-  // compared case-insensitively there, only the exact 'sources/SOURCE.json' exempt).
-  const inSources = [real, rel].some((p) => {
-    const n = normRel(p), low = n.toLowerCase()
-    return low.startsWith('sources/') && !low.startsWith('sources/open/') && n !== 'sources/SOURCE.json'
-  })
-  // A record for an earlier file at that path (its sha256 differs) grants nothing (sources.py flags it as changed);
-  // a sha256 field that is present but not a 64-hex hash grants nothing either. Only a record without the field
-  // falls back to its licence alone.
-  const hasSha = last !== undefined && Object.prototype.hasOwnProperty.call(last, 'sha256')
-  const recordSha = hasSha ? (last as { sha256?: unknown }).sha256 : undefined
-  const current = !hasSha || (typeof recordSha === 'string' && /^[0-9a-f]{64}$/i.test(recordSha)
-    && o.sha256 !== undefined && recordSha.toLowerCase() === o.sha256)
-  if (inSources && !(last && typeof last.license === 'string' && OPEN_LICENCE.test(last.license) && current)) return false
-  return true
+/** A source-archive page (sourcetext/pages/<source>/page-NNN[.second].md) is collected exactly when the PDF it was read
+ *  from is itself collected by research capture (`pdfCollected`: the caller applies the existing source rules, as
+ *  queueSource does) and the page is bound to that very PDF: the PDF's current sha256 is the plan's, and the page
+ *  carries it (archiveFileMatches). Licences are a publishing concern, not research capture's. */
+export function archivePageMayBeCollected(o: { rel: string; text: string; planSha: string; currentSha?: string; pdfCollected: boolean }): boolean {
+  return o.pdfCollected && o.currentSha !== undefined && o.currentSha === o.planSha && archiveFileMatches(o.rel, o.text, o.planSha)
 }
 
 /** Whether one file of a source archive belongs to the plan's PDF (sha256 `planSha`): a page file or second reading

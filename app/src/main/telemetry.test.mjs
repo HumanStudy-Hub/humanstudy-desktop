@@ -660,10 +660,12 @@ await test('project files: a published study\'s run outputs are never collected,
   assert.equal(mayCollectFile({ rel: 'artifacts/simulations/x/records.jsonl', text: undefined, published: false, index: EMPTY_INDEX }), true)
   // and the capture paths use it
   const src = readFileSync(join(here, 'telemetry.ts'), 'utf8')
-  for (const fn of ['async function snapshotFileNow', 'async function queueSource']) {
-    const body = src.slice(src.indexOf(fn), src.indexOf('\n}\n', src.indexOf(fn)))
-    assert.match(body, /mayCollectFile\(/, fn)
-  }
+  const body = (fn) => src.slice(src.indexOf(fn), src.indexOf('\n}\n', src.indexOf(fn)))
+  for (const fn of ['async function snapshotFileNow', 'async function sourceMayBeCollected'])
+    assert.match(body(fn), /mayCollectFile\(/, fn)
+  // sources and their page archives share the one source rule
+  for (const fn of ['async function queueSource', 'async function archiveGate'])
+    assert.match(body(fn), /sourceMayBeCollected\(/, fn)
 })
 
 await test('research-v1 capture: an agent reading a private copy and quoting it reaches capture with neither path nor text (review probe ra.mjs)', async () => {
@@ -1275,57 +1277,24 @@ await test('movement and keystroke streams are rejected while semantic actions r
   for (const type of ['tab.switch', 'source.select', 'composer.send', 'source.page', 'permission.reply']) assert.ok(t.track(type), type)
 })
 
-await test('a source archive is collected only when its plan names a resolved project PDF that is not private material', () => {
-  const { archiveMayBeCollected: ok } = core
-  const sha = 'a'.repeat(64)
-  for (const [rel, resolved] of [['paper.pdf', 'paper.pdf'], ['sources/open/supplement.pdf', 'sources/open/supplement.pdf'], ['papers/smith 2001.pdf', 'papers/smith 2001.pdf']])
-    assert.equal(ok({ rel, resolved, sha256: sha }), true, rel)
-  // check_materials.py unlicensed_files: a file elsewhere under sources/ needs a recorded open licence
-  assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf' }), false, 'unlicensed supplement')
-  assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/supplement.pdf', license: 'unknown' }] } }), false)
-  assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/supplement.pdf', license: 'CC-BY-4.0' }] } }), true)
-  assert.equal(ok({ rel: 'sources/supplement.pdf', resolved: 'sources/supplement.pdf', sources: { files: [{ path: 'sources/other.pdf', license: 'CC-BY-4.0' }] } }), false)
-  // the last record for a path wins (check_materials.py's dict), and granting compares the path as on disk
-  const S = 'sources/supplement.pdf'
-  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: S, license: 'MIT' }, { path: S, license: 'unknown' }] } }), false, 'MIT then unknown')
-  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: S, license: 'unknown' }, { path: './sources//supplement.pdf', license: 'MIT' }] } }), true, 'unknown then MIT (normpath)')
-  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: 'Sources/Supplement.pdf', license: 'MIT' }] } }), false, 'another case does not grant')
-  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: 'Sources/Supplement.pdf', private: true }, { path: S, license: 'MIT' }] } }), false, 'another case still refuses')
-  // a record of an earlier file at that path grants nothing; a matching or unrecorded hash does
-  assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT', sha256: 'd'.repeat(64) }] } }), false, 'stale record')
-  assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT', sha256: sha.toUpperCase() }] } }), true, 'current record')
-  assert.equal(ok({ rel: S, resolved: S, sources: { files: [{ path: S, license: 'MIT', sha256: sha }] } }), false, 'no current hash to compare')
-  for (const bad of ['123', null, 'z'.repeat(64), 7, ''])
-    assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT', sha256: bad }] } }), false, `malformed sha ${bad}`)
-  assert.equal(ok({ rel: S, resolved: S, sha256: sha, sources: { files: [{ path: S, license: 'MIT' }] } }), true, 'no sha field: licence alone')
-  // only the exact sources/SOURCE.json is exempt; a file named sources/source.json needs a licence like any other
-  assert.equal(ok({ rel: 'sources/source.json', resolved: 'sources/source.json' }), false, 'lower-case source.json')
-  assert.equal(ok({ rel: 'Sources/Supp.pdf', resolved: 'Sources/Supp.pdf' }), false, 'Sources/ is sources/ there too')
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', license: 'unknown' }] } }), true, 'the paper outside sources/, as check_materials does')
-  // plan path strings that are not plain project-relative paths
-  for (const rel of ['/Users/me/paper.pdf', 'C:/Users/me/paper.pdf', 'C:\\Users\\me\\paper.pdf', '//server/share/p.pdf', '../outside.pdf', 'a/../../b.pdf', ''])
-    assert.equal(ok({ rel, resolved: 'paper.pdf' }), false, rel)
-  // private by either the plan's path or the resolved path (a link alias resolves elsewhere; the caller passes null for links)
-  for (const [rel, resolved] of [['sources/private/paper.pdf', 'sources/private/paper.pdf'], ['paper.pdf', 'sources/private/paper.pdf'],
-    ['sources/researcher/x.pdf', 'sources/researcher/x.pdf'], ['original-text/x.pdf', 'original-text/x.pdf'], ['x.humanstudy.zip', 'x.humanstudy.zip'], ['paper.pdf', null]])
-    assert.equal(ok({ rel, resolved }), false, `${rel} -> ${resolved}`)
-  // SOURCE.json: private or researcher-supplied by path or by content hash; unreadable fails closed
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', private: true }] } }), false)
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', license: 'researcher-supplied' }] } }), false)
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'paper.pdf', license: ' Researcher-Supplied ' }] } }), false)
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'sources/private/copy.pdf', sha256: sha, private: true }] } }), false)
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: 'invalid' }), false)
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: 'x' } }), false)
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'paper.pdf', license: 'CC-BY-4.0' }] } }), true)
-  // case-insensitive, normalised path match (a case-insensitive disk), and an upper-case hash
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: 'Paper.PDF', private: true }] } }), false)
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: './paper.pdf', private: true }] } }), false)
-  assert.equal(ok({ rel: 'café.pdf', resolved: 'café.pdf', sources: { files: [{ path: 'cafe\u0301.pdf', private: true }] } }), false)
-  assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'x.pdf', sha256: sha.toUpperCase(), private: true }] } }), false)
-  // POSIX-normalised: '.' segments and repeated slashes collapse; a '..' path matches anything (fails closed)
-  for (const path of ['sources/open/./paper.pdf', 'sources/open//paper.pdf', './sources/open/././/paper.pdf', 'Sources/Open/Paper.pdf', 'x/../y.pdf'])
-    assert.equal(ok({ rel: 'sources/open/paper.pdf', resolved: 'sources/open/paper.pdf', sources: { files: [{ path, private: true }] } }), false, path)
-  assert.equal(ok({ rel: 'sources/open/paper.pdf', resolved: 'sources/open/paper.pdf', sources: { files: [{ path: 'sources/open/other.pdf', private: true }] } }), true)
+await test('an archive page is collected exactly when its PDF is collected as a source and the page is bound to it', () => {
+  const { archivePageMayBeCollected: may, isCapturedSourcePath: src, mayCollectFile, EMPTY_INDEX } = core
+  const sha = 'b'.repeat(64)
+  const page = `# Page 2 · paper\npdf-sha256: ${sha.slice(0, 12)}\nread: image\n\n## Story A [image-read verbatim]\nWording.\n`
+  const rel = 'sourcetext/pages/paper/page-002.md'
+  // the PDF side is the existing source rule: the paper and sources/, never researcher material or a released study's PDF
+  const pdf = (p, published = false) => src(p) && mayCollectFile({ rel: p, bytes: Buffer.from('%PDF-1.4'), published, index: EMPTY_INDEX })
+  assert.equal(pdf('paper.pdf'), true)
+  assert.equal(pdf('sources/supplement.pdf'), true)
+  assert.equal(pdf('elsewhere/paper.pdf'), false, 'not a captured source path')
+  assert.equal(pdf('paper.pdf', true), false, 'a published study')
+  assert.equal(core.PRIVATE_MATERIAL.test('sources/private/paper.pdf'), true, 'researcher material is never a source')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: sha, pdfCollected: pdf('paper.pdf') }), true)
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: sha, pdfCollected: false }), false, 'PDF not collected')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: 'c'.repeat(64), pdfCollected: true }), false, 'the PDF changed since the plan')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: undefined, pdfCollected: true }), false, 'PDF unreadable')
+  assert.equal(may({ rel, text: page.replace(sha.slice(0, 12), 'c'.repeat(12)), planSha: sha, currentSha: sha, pdfCollected: true }), false, 'stale page')
+  assert.equal(may({ rel: 'sourcetext/pages/paper/index.json', text: JSON.stringify({ pdf_sha256: sha }), planSha: sha, currentSha: sha, pdfCollected: true }), false, 'never index.json')
 })
 
 await test('a source-archive file is collected only when it belongs to the plan\'s PDF', () => {
