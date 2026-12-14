@@ -94,6 +94,7 @@ export function applyAccount(): string {
     process.env.HUMANSTUDY_MODEL = hosted.model
     process.env.HUMANSTUDY_HOSTED_BASEURL = `${hosted.server}/api/desktop/v1`
     process.env.HUMANSTUDY_HOSTED_MODELS = JSON.stringify(hosted.models)
+    process.env.HUMANSTUDY_HOSTED_NATIVE = JSON.stringify(hosted.native)
     process.env.HUMANSTUDY_DESKTOP_KEY = hosted.key
     // HUMANSTUDY_SERVER_BYPASS (dogfood against a protected preview) is already in the env, see configureServer().
   } else {
@@ -102,6 +103,7 @@ export function applyAccount(): string {
     process.env.HUMANSTUDY_PROVIDER = devKey ? 'openrouter' : ''
     delete process.env.HUMANSTUDY_HOSTED_BASEURL
     delete process.env.HUMANSTUDY_HOSTED_MODELS
+    delete process.env.HUMANSTUDY_HOSTED_NATIVE
     delete process.env.HUMANSTUDY_DESKTOP_KEY
     process.env.HUMANSTUDY_MODEL = settings.model
   }

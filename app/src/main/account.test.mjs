@@ -306,4 +306,20 @@ assert.equal(content.provider.humanstudy.models['mistralai/mistral-large'].modal
 assert.ok(!JSON.stringify(content).includes('apiKey'))
 await k4.dispose()
 
+// Native hosted route: the provider speaks Anthropic's format when the gateway serves the assistant's model natively.
+process.env.HUMANSTUDY_HOSTED_NATIVE = JSON.stringify(['anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash'])
+const kn = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'anthropic/claude-haiku-5.5' })
+content = JSON.parse(kn.configContent({ baseURL: 'http://127.0.0.1:1/v1', token: 'local' }))
+assert.equal(content.provider.humanstudy.npm, '@ai-sdk/anthropic')
+assert.deepEqual(content.provider.humanstudy.whitelist, ['anthropic/claude-haiku-5.5'], 'only models served natively; never text-only ones')
+assert.deepEqual(content.provider.humanstudy.models['anthropic/claude-haiku-5.5'].modalities.input, ['text', 'image', 'pdf'])
+assert.deepEqual(content.provider.humanstudy.models['anthropic/claude-haiku-5.5'].limit, { context: 200000, input: 100000, output: 32000 }, 'compacts before the long-context price')
+await kn.dispose()
+// A model the gateway does not serve natively stays on the compatible route.
+const kc = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'anthropic/claude-sonnet-5.5' })
+content = JSON.parse(kc.configContent())
+assert.equal(content.provider.humanstudy.npm, undefined)
+await kc.dispose()
+delete process.env.HUMANSTUDY_HOSTED_NATIVE
+
 console.log(`account ok: ${calls.length} stubbed requests`)

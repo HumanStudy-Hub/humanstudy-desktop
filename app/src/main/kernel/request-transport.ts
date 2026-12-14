@@ -46,8 +46,22 @@ function archive(project: string, bytes: Buffer, extension: string): string {
 
 const MEDIA = /^data:(?:image\/(png|jpe?g|webp|gif)|application\/(pdf));base64,([\s\S]+)$/
 function inlineMedia(part: Json): RegExpExecArray | null {
+  // Anthropic Messages (native hosted route): {type: image|document, source: {type: base64, media_type, data}}.
+  if ((part?.type === 'image' || part?.type === 'document') && part.source?.type === 'base64' && typeof part.source.data === 'string')
+    return MEDIA.exec(`data:${part.source.media_type};base64,${part.source.data}`)
   const url = part?.type === 'image_url' ? part.image_url?.url : part?.type === 'file' ? part.file?.file_data : undefined
   return typeof url === 'string' ? MEDIA.exec(url) : null
+}
+/** A message's content parts, including pictures inside Anthropic tool results (where opencode's read tool puts them). */
+function mediaParts(message: Json): Json[] {
+  if (!Array.isArray(message.content)) return []
+  return message.content.flatMap((part: Json) => part?.type === 'tool_result' && Array.isArray(part.content) ? [part, ...part.content] : [part])
+}
+function replaceParts(content: Json[], evicted: Set<Json>, replace: (part: Json) => Json): Json[] {
+  return content.map(part => {
+    if (part?.type === 'tool_result' && Array.isArray(part.content)) return { ...part, content: replaceParts(part.content, evicted, replace) }
+    return evicted.has(part) ? replace(part) : part
+  })
 }
 
 function placeholderText(path: string, pdf: boolean): string {
@@ -83,7 +97,7 @@ export function fitRequest(raw: string, project: string, budget: RequestBudget =
   let kept = size({ ...body, messages: [] })
   for (const message of messages) {
     kept += size(message) + 1
-    if (Array.isArray(message.content)) for (const part of message.content) {
+    for (const part of mediaParts(message)) {
       const match = inlineMedia(part)
       if (!match) continue
       inline.push({ part, saved: size(part) - placeholderBytes(match) })
@@ -102,11 +116,7 @@ export function fitRequest(raw: string, project: string, budget: RequestBudget =
   let archived = 0
   for (const message of messages) {
     if (!Array.isArray(message.content)) continue
-    message.content = message.content.map((part: Json) => {
-      if (!evicted.has(part)) return part
-      archived++
-      return placeholder(project, inlineMedia(part)!)
-    })
+    message.content = replaceParts(message.content, evicted, part => { archived++; return placeholder(project, inlineMedia(part)!) })
   }
   let bytes = size(body)
   if (bytes <= trigger) return { body: JSON.stringify(body), archived }
@@ -131,7 +141,7 @@ function payloadError(status: number, headers: Headers, text: string): boolean {
   return status === 413 && (headers.get('x-vercel-error') === 'FUNCTION_PAYLOAD_TOO_LARGE' || /request (?:entity )?too large|payload too large|FUNCTION_PAYLOAD_TOO_LARGE/i.test(text))
 }
 
-export async function startRequestTransport(options: { project: string; upstream: string; key: string; bypass?: string; onAdjust?: (count: number) => void }) {
+export async function startRequestTransport(options: { project: string; upstream: string; key: string; bypass?: string; onAdjust?: (count: number) => void; onRequest?: (hostedRequestId: string) => void }) {
   const upstream = options.upstream.replace(/\/$/, '')
   const upstreamHeaders = { authorization: `Bearer ${options.key}`, ...(options.bypass ? { 'x-vercel-protection-bypass': options.bypass } : {}) }
   const token = randomBytes(24).toString('base64url')
@@ -142,10 +152,12 @@ export async function startRequestTransport(options: { project: string; upstream
       // 400 + a distinct code prevents the pinned kernel treating a byte-size failure as a
       // context-token overflow and repeatedly attempting an ineffective model compaction.
       res.writeHead(400, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: { message, type: 'invalid_request_error', code } }))
+      res.end(JSON.stringify({ type: 'error', error: { message, type: 'invalid_request_error', code } }))
     }
-    if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return }
-    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return }
+    // @ai-sdk/anthropic (native hosted route) sends its key as x-api-key; OpenAI-compatible clients as a bearer token.
+    if (req.headers.authorization !== `Bearer ${token}` && req.headers['x-api-key'] !== token) { res.writeHead(401).end(); return }
+    const path = req.url === '/v1/chat/completions' ? '/chat/completions' : req.url === '/v1/messages' ? '/messages' : null
+    if (req.method !== 'POST' || !path) { res.writeHead(404).end(); return }
     const abort = new AbortController()
     active.add(abort)
     res.once('close', () => abort.abort())
@@ -162,7 +174,7 @@ export async function startRequestTransport(options: { project: string; upstream
       try { fitted = fitRequest(raw, options.project) }
       catch (error) { fail(error instanceof Error ? error.message : 'Could not prepare source context.'); return }
       if (fitted.archived) options.onAdjust?.(fitted.archived)
-      const send = (body: string) => fetch(upstream + '/chat/completions', {
+      const send = (body: string) => fetch(upstream + path, {
         method: 'POST', headers: { ...upstreamHeaders, 'content-type': 'application/json' }, body, signal: abort.signal,
       })
       let response = await send(fitted.body)
@@ -189,6 +201,9 @@ export async function startRequestTransport(options: { project: string; upstream
           res.writeHead(413, { 'content-type': response.headers.get('content-type') ?? 'application/json' }); res.end(again); return
         }
       }
+      // The gateway's reservation id links this call to its settled cost (research data: hosted request IDs).
+      const hostedId = response.headers.get('x-humanstudy-request-id')
+      if (hostedId && /^[0-9a-f-]{36}$/i.test(hostedId)) { try { options.onRequest?.(hostedId) } catch { /* research data must never break a request */ } }
       const headers: Record<string, string> = { 'content-type': response.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-store' }
       for (const name of ['retry-after', 'x-request-id', 'x-vercel-id']) {
         const value = response.headers.get(name)
@@ -209,7 +224,7 @@ export async function startRequestTransport(options: { project: string; upstream
                 : code === 'EAI_AGAIN' || code === 'ENOTFOUND' ? ' The gateway address could not be resolved.'
                   : ''
           res.writeHead(502, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ error: { message: `The model gateway connection failed.${reason} Saved work is intact.`, type: 'api_error', code: 'humanstudy_transport_error' } }))
+          res.end(JSON.stringify({ type: 'error', error: { message: `The model gateway connection failed.${reason} Saved work is intact.`, type: 'api_error', code: 'humanstudy_transport_error' } }))
         }
       }
     } finally { active.delete(abort) }

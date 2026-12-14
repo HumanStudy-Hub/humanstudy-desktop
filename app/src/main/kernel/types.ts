@@ -28,6 +28,12 @@ export interface KernelUsage {
   output: number
   reasoning?: number
   cost?: number
+  /** Prompt-cache tokens read and written (billed apart from `input`); the model that answered. */
+  cache_read?: number
+  cache_write?: number
+  model?: string
+  /** Hosted gateway reservation ids (x-humanstudy-request-id) of the calls behind this usage. */
+  hosted_request_ids?: string[]
 }
 
 /**
