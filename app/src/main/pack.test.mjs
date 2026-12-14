@@ -105,6 +105,20 @@ test('refreshPack always upgrades the app-owned simulation security entry point'
   assert.equal(readFileSync(dest, 'utf8'), readFileSync(join(packDir, 'skills/simulate/simkit.py'), 'utf8'))
 })
 
+test('the page archive helper is app-owned, installed in old projects and named by the build skill', async () => {
+  const proj = mkdtempSync(join(tmpdir(), 'proj-'))
+  await P.refreshPack(proj)
+  const dest = join(proj, '.opencode/skills/build/source_pages.py')
+  assert.equal(readFileSync(dest, 'utf8'), readFileSync(join(packDir, 'skills/build/source_pages.py'), 'utf8'))
+  writeFileSync(dest, '# changed')
+  await P.refreshPack(proj)
+  assert.equal(readFileSync(dest, 'utf8'), readFileSync(join(packDir, 'skills/build/source_pages.py'), 'utf8'), 'kept at the shipped version')
+  const skill = readFileSync(join(packDir, 'skills/build/SKILL.md'), 'utf8')
+  assert.match(skill, /source_pages\.py plan paper\.pdf/)
+  assert.match(skill, /second, independent reading/)
+  assert.match(skill, /read the archive \(sourcetext\/pages\/paper\/\) instead of rendering again/)
+})
+
 test('opening a project refreshes app-owned files without changing a linked original', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pack-hardlink-'))
   const proj = join(dir, 'project')

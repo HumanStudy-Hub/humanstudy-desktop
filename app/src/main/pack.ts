@@ -67,7 +67,7 @@ const HELPERS = ['skills/build/AUTHORING.md', 'skills/build/AUTHORING.VENDORED',
   'skills/build/check_materials.py', 'skills/export/community.py', 'skills/build/fetch_source.py', 'skills/build/qsf_flow.py',
   'skills/build/check_replies.py', 'skills/build/recorded_answers.py', 'skills/build/package_files/replies.py',
   'skills/build/estimate_run.py', 'skills/build/paper_tables.py', 'skills/build/check_source_use.py', 'skills/build/contract.py',
-  'skills/build/docx_text.py', 'skills/build/design_checks.py', 'skills/build/prompt_context.py',
+  'skills/build/docx_text.py', 'skills/build/design_checks.py', 'skills/build/prompt_context.py', 'skills/build/source_pages.py',
   // The protocol route (v0.8): skills/run (vendored run_study/fspec/render + the app's launcher and results page)
   // and skills/preview (vendored build_preview + the app's wrapper), kept at the shipped version.
   'skills/run/run_study.py', 'skills/run/fspec.py', 'skills/run/render.py', 'skills/run/VENDORED',
