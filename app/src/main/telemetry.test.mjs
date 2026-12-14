@@ -1299,4 +1299,24 @@ await test('a source archive is collected only when its plan names a resolved pr
   assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sources: { files: [{ path: './paper.pdf', private: true }] } }), false)
   assert.equal(ok({ rel: 'café.pdf', resolved: 'café.pdf', sources: { files: [{ path: 'cafe\u0301.pdf', private: true }] } }), false)
   assert.equal(ok({ rel: 'paper.pdf', resolved: 'paper.pdf', sha256: sha, sources: { files: [{ path: 'x.pdf', sha256: sha.toUpperCase(), private: true }] } }), false)
+  // POSIX-normalised: '.' segments and repeated slashes collapse; a '..' path matches anything (fails closed)
+  for (const path of ['sources/./paper.pdf', 'sources//paper.pdf', './sources/././/paper.pdf', 'Sources/Paper.pdf', 'x/../y.pdf'])
+    assert.equal(ok({ rel: 'sources/paper.pdf', resolved: 'sources/paper.pdf', sources: { files: [{ path, private: true }] } }), false, path)
+  assert.equal(ok({ rel: 'sources/paper.pdf', resolved: 'sources/paper.pdf', sources: { files: [{ path: 'sources/other.pdf', private: true }] } }), true)
+})
+
+await test('a source-archive file is collected only when it belongs to the plan\'s PDF', () => {
+  const { archiveFileMatches: m } = core
+  const sha = 'b'.repeat(64), other = 'c'.repeat(64)
+  const page = (h) => `# Page 2 · paper\npdf-sha256: ${h}\nread: image\n\n## Story A [image-read verbatim]\npdf-sha256: ${'f'.repeat(12)}\n`
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)), sha), true)
+  assert.equal(m('sourcetext/pages/paper/page-002.second.md', page(sha.slice(0, 12)), sha), true)
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(other.slice(0, 12)), sha), false, 'stale page of another PDF')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', '# Page 2 · paper\nread: image\n', sha), false, 'no tag')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\npdf-sha256: ${sha.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'two tags')
+  assert.equal(m('sourcetext/pages/paper/plan.json', JSON.stringify({ pdf_sha256: sha }), sha), true)
+  assert.equal(m('sourcetext/pages/paper/index.json', JSON.stringify({ pdf_sha256: other }), sha), false)
+  assert.equal(m('sourcetext/pages/paper/index.json', '{broken', sha), false)
+  assert.equal(m('sourcetext/pages/paper/notes.md', '', sha), false)
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)), 'short'), false)
 })

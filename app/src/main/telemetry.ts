@@ -19,7 +19,7 @@ import { strToU8, zipSync } from 'fflate'
 import { getAccount } from './account'
 import { getSettings } from './settings'
 import { loadPrivateIndexDir } from './private-index'
-import { accountHash, archiveMayBeCollected, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
+import { accountHash, archiveFileMatches, archiveMayBeCollected, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
 import { createReplay, REPLAY_FLUSH_MS, type Replay, type ReplayFile, type ReplayFs } from './replay-core'
 import type { Capture } from './threads-core'
 import type { KernelEvent } from './kernel-types'
@@ -703,14 +703,15 @@ async function snapshotProgramNow(projectDir: string, owner: string | null, stat
 async function snapshotArchive(projectDir: string, rel: string): Promise<void> {
   if (!getTelemetry().status().content) return
   // Gated before the file is read and again after (snapshotFile's gate), so a plan or PDF swapped meanwhile is caught.
-  if (!await archiveGate(projectDir, rel)) return
-  return snapshotFile(projectDir, rel, () => archiveGate(projectDir, rel))
+  const text = await readFile(join(projectDir, rel), 'utf8').catch(() => null)
+  if (text === null || !await archiveGate(projectDir, rel, text)) return
+  return snapshotFile(projectDir, rel, (read) => archiveGate(projectDir, rel, read))
 }
 
 /** Whether a source-archive file may be collected now: not a published study; its plan.json names a PDF that resolves
  *  inside the project as a regular file (no link) whose content is the very PDF the plan was made from; and neither
  *  that PDF's paths nor sources/SOURCE.json mark it private (telemetry-core.ts archiveMayBeCollected). */
-async function archiveGate(projectDir: string, rel: string): Promise<boolean> {
+async function archiveGate(projectDir: string, rel: string, text: string): Promise<boolean> {
   if (await publishedProject(projectDir)) return false
   const folder = rel.slice(0, rel.lastIndexOf('/'))
   const plan = await readFile(join(projectDir, folder, 'plan.json'), 'utf8').then(t => JSON.parse(t) as { pdf?: unknown; pdf_sha256?: unknown }).catch(() => null)
@@ -726,6 +727,8 @@ async function archiveGate(projectDir: string, rel: string): Promise<boolean> {
   const sha256 = await readFile(actual!).then(b => createHash('sha256').update(b).digest('hex')).catch(() => undefined)
   // The archive was read from the plan's PDF: a different file at that path now (perhaps private) never passes.
   if (sha256 === undefined || sha256 !== plan.pdf_sha256) return false
+  // The file itself must be of that PDF (a page read from an earlier, perhaps private, PDF is stale: never collected).
+  if (!archiveFileMatches(rel, text, plan.pdf_sha256)) return false
   const sourcesText = await readFile(join(projectDir, 'sources', 'SOURCE.json'), 'utf8').catch((e: NodeJS.ErrnoException) => e?.code === 'ENOENT' ? undefined : null)
   let sources: unknown = undefined
   if (sourcesText === null) sources = 'invalid'
@@ -733,13 +736,13 @@ async function archiveGate(projectDir: string, rel: string): Promise<boolean> {
   return archiveMayBeCollected({ rel: pdfRel, resolved, sources, sha256 })
 }
 
-async function snapshotFile(projectDir: string, rel: string, gate?: () => Promise<boolean>): Promise<void> {
+async function snapshotFile(projectDir: string, rel: string, gate?: (text: string) => Promise<boolean>): Promise<void> {
   if (!getTelemetry().status().content) return
   const owner = getAccount().researchOwner()
   return captureInOrder(`${owner}:${projectDir}\0${rel}`, () => snapshotFileNow(projectDir, rel, owner, gate))
 }
-/** `gate`: checked again after the file's bytes are read and before anything is captured. */
-async function snapshotFileNow(projectDir: string, rel: string, owner: string | null, gate?: () => Promise<boolean>): Promise<void> {
+/** `gate`: checked again, on the very text read, before anything is captured. */
+async function snapshotFileNow(projectDir: string, rel: string, owner: string | null, gate?: (text: string) => Promise<boolean>): Promise<void> {
   const path = join(projectDir, rel)
   const actual = await realpath(path).catch(() => null), root = await realpath(projectDir)
   if (!actual?.startsWith(root + (process.platform === 'win32' ? '\\' : '/'))) return
@@ -761,7 +764,7 @@ async function snapshotFileNow(projectDir: string, rel: string, owner: string | 
     const hash = createHash('sha1').update(text).digest('hex')
     const key = `${owner}:${projectDir}\0${rel}`
     if (fileHashes.get(key) === hash) return
-    if (gate && !await gate()) return
+    if (gate && !await gate(text)) return
     const blob = putBlob(text, projectDir)
     if (blob) metadata.blob = blob
     metadata.chars = text.length

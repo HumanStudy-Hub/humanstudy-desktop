@@ -455,17 +455,39 @@ export function archiveMayBeCollected(o: { rel: string; resolved: string | null;
   if (o.sources === 'invalid' || !o.sources || typeof o.sources !== 'object') return false
   const files = (o.sources as { files?: unknown }).files
   if (files !== undefined && !Array.isArray(files)) return false
-  // Paths compare normalised and case-insensitively (a case-insensitive disk opens 'Paper.pdf' as 'paper.pdf').
-  const key = (p: string) => p.split('\\').join('/').replace(/^\.\//, '').normalize('NFC').toLowerCase()
+  // Paths compare as normalised POSIX paths ('.' segments and repeated slashes collapsed), NFC and lower case (a
+  // case-insensitive disk opens 'Paper.pdf' as 'paper.pdf'). A path that still holds '..' matches anything.
+  const key = (p: string): string | null => {
+    const parts = p.split('\\').join('/').normalize('NFC').toLowerCase().split('/').filter((x) => x !== '' && x !== '.')
+    return parts.includes('..') ? null : parts.join('/')
+  }
   const mine = new Set([key(rel), key(real)])
   for (const f of (files as unknown[] | undefined) ?? []) {
     if (!f || typeof f !== 'object') continue
     const e = f as { path?: unknown; sha256?: unknown; private?: unknown; license?: unknown }
-    const same = (typeof e.path === 'string' && mine.has(key(e.path)))
+    const k = typeof e.path === 'string' ? key(e.path) : undefined
+    const same = (k === null || (k !== undefined && mine.has(k)))
       || (typeof e.sha256 === 'string' && o.sha256 !== undefined && e.sha256.toLowerCase() === o.sha256)
     if (same && (e.private === true || e.license === 'researcher-supplied')) return false
   }
   return true
+}
+
+/** Whether one file of a source archive belongs to the plan's PDF (sha256 `planSha`): a page file or second reading
+ *  must carry `pdf-sha256: <first 12 of planSha>` in its header (a stale page, read from another PDF, never does);
+ *  plan.json and index.json must name planSha itself. Anything else fails closed. */
+export function archiveFileMatches(rel: string, text: string, planSha: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(planSha)) return false
+  const name = rel.split('/').pop() ?? ''
+  if (/^page-\d{3,}(?:\.second)?\.md$/.test(name)) {
+    const header = text.split('\n## ', 1)[0]
+    const tags = [...header.matchAll(/^pdf-sha256:[ \t]*(\S+)[ \t]*$/gm)].map((m) => m[1])
+    return tags.length === 1 && tags[0] === planSha.slice(0, 12)
+  }
+  if (name === 'plan.json' || name === 'index.json') {
+    try { const j = JSON.parse(text) as { pdf_sha256?: unknown }; return j.pdf_sha256 === planSha } catch { return false }
+  }
+  return false
 }
 
 /** Whether research capture may collect a project file. Never: run outputs (artifacts/simulations/, runs/) of a

@@ -64,6 +64,8 @@ import stat
 import sys
 import tempfile
 import unicodedata
+import uuid
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -621,9 +623,13 @@ def _export_path(source):
 EXPORT_MARK_RE = re.compile(r"# hs-archive-export v1 source=([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}) pdf=([0-9a-f]{64})")
 
 
+MARK_READ_LIMIT = 64 * 1024
+
+
 def _read_mark(path):
-    """(inode, device, marker match) of a regular file read without following a link, or None (no file, a link, not a
-    regular file, unreadable). The marker is line 2 and must match EXPORT_MARK_RE exactly."""
+    """(inode, device, marker match) of a regular file opened without following a link, or None (no file, a link, not
+    a regular file, unreadable). Its first two lines are read whole (up to 64 KB); the marker is line 2, newline-
+    terminated, and must match EXPORT_MARK_RE as a full line."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(str(path), flags)
@@ -633,38 +639,73 @@ def _read_mark(path):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None
-        with os.fdopen(os.dup(fd), "rb") as f:
-            head = f.read(4096).decode("utf-8", "replace").split("\n")
+        data = b""
+        while data.count(b"\n") < 2 and len(data) < MARK_READ_LIMIT:
+            chunk = os.read(fd, min(8192, MARK_READ_LIMIT - len(data)))
+            if not chunk:
+                break
+            data += chunk
     except OSError:
         return None
     finally:
         os.close(fd)
-    m = EXPORT_MARK_RE.fullmatch(head[1].rstrip("\r")) if len(head) > 1 else None
-    return st.st_ino, st.st_dev, m
+    lines = data.split(b"\n")
+    if len(lines) < 3:   # fewer than two newline-terminated lines
+        return st.st_ino, st.st_dev, None
+    try:
+        second = lines[1].decode("utf-8")
+    except UnicodeDecodeError:
+        return st.st_ino, st.st_dev, None
+    return st.st_ino, st.st_dev, EXPORT_MARK_RE.fullmatch(second)
 
 
 def _ours(path, source):
     """True when the file at path is this archive's export: a regular file (not a link) whose line 2 is the exact
     marker naming this source."""
-    if path.is_symlink():
-        return False
     got = _read_mark(path)
     return bool(got and got[2] and got[2].group(1) == source)
 
 
-def _remove_if_ours(path, source):
-    """Unlink path only if, right before the unlink, it is still the same marked regular file."""
-    got = _read_mark(path)
-    if not got or not got[2] or got[2].group(1) != source:
-        return False
+def _link_back(src, dst):
+    """Hard-link src at dst only if dst is free (atomic: fails when it exists), without following a link."""
     try:
-        st = os.lstat(str(path))
-    except OSError:
-        return True   # already gone
-    if not stat.S_ISREG(st.st_mode) or (st.st_ino, st.st_dev) != got[:2]:
-        return False
-    os.unlink(str(path))
-    return True
+        os.link(str(src), str(dst), follow_symlinks=False)
+    except (NotImplementedError, TypeError):
+        os.link(str(src), str(dst))
+
+
+def _take_aside(path, source):
+    """Atomically move whatever is at path to a unique hidden name in the same folder, then decide on the moved file:
+    ('ours', moved) for this archive's export (the caller removes it), ('kept', None) when it is not ours and was put
+    back at path, ('renamed', name) when it is not ours and path was taken meanwhile (kept under name), or
+    ('absent', None). Ownership is decided on the moved file, which nothing else names, so a file written at path
+    in the meantime is never removed. Residual risk: a writer that held path open writes into the moved file; that
+    file is still checked for the marker before it is removed."""
+    moved = path.parent / (".%s.aside-%s.tmp" % (path.name, uuid.uuid4().hex))
+    try:
+        os.rename(str(path), str(moved))
+    except FileNotFoundError:
+        return "absent", None
+    got = _read_mark(moved)
+    if got and got[2] and got[2].group(1) == source:
+        return "ours", moved
+    try:
+        _link_back(moved, path)
+        os.unlink(str(moved))
+        return "kept", None
+    except FileExistsError:
+        kept = path.parent / ("%s.kept-%d.txt" % (path.name[:-4] if path.name.endswith(".txt") else path.name,
+                                                   int(time.time())))
+        os.rename(str(moved), str(kept))
+        return "renamed", kept.name
+
+
+def _not_ours(path, how, name):
+    if how == "renamed":
+        return ("sourcetext/%s was not written by source_pages.py and its name was taken meanwhile: it is kept as "
+                "sourcetext/%s" % (path.name, name))
+    return ("sourcetext/%s was not written by source_pages.py: left untouched, and the archive's confirmed pages are "
+            "not exported while it is there (rename it to the next free #second-<k> name)" % path.name)
 
 
 def clear_readings(source):
@@ -673,12 +714,13 @@ def clear_readings(source):
     if not (path.exists() or path.is_symlink()):
         return None
     _no_links(path.parent)
-    if path.is_symlink() or not _remove_if_ours(path, source):
-        if not (path.exists() or path.is_symlink()):
-            return None
-        return ("sourcetext/%s was not written by source_pages.py: left untouched, and the archive's confirmed pages "
-                "are not exported while it is there (rename it to the next free #second-<k> name)" % path.name)
-    return None
+    how, what = _take_aside(path, source)
+    if how == "ours":
+        os.unlink(str(what))
+        return None
+    if how == "absent":
+        return None
+    return _not_ours(path, how, what)
 
 
 _HSENV = None
@@ -758,15 +800,22 @@ def write_readings(source, digest, confirmed):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("\n".join(head + lines) + "\n")
-        # Replace only nothing, or our own export (re-checked right before the replace): never a reader's file.
-        if (path.exists() or path.is_symlink()) and (path.is_symlink() or not _ours(path, source)):
-            os.unlink(tmp)
+        # Only over nothing or our own export: an existing file is moved aside and judged there (atomic), never
+        # replaced in place; the new file is then linked in, which fails if anything took the name meanwhile.
+        if path.exists() or path.is_symlink():
+            how, what = _take_aside(path, source)
+            if how == "ours":
+                os.unlink(str(what))
+            elif how != "absent":
+                print("note: " + _not_ours(path, how, what))
+                return 0
+        try:
+            _link_back(tmp, path)
+        except FileExistsError:
             return 0
-        os.replace(tmp, str(path))
-    except BaseException:
+    finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-        raise
     return written
 
 

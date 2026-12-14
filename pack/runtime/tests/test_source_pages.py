@@ -562,6 +562,50 @@ class ExportSafety(unittest.TestCase):
         self.assertIsNone(sp.clear_readings("paper"))
         self.assertFalse(self.export.exists())
 
+    def test_marker_line_is_read_whole(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        valid = "# hs-archive-export v1 source=paper pdf=%s" % SHA
+        # a valid prefix followed by more on the same line past the first 4 KB is not the marker
+        self.export.write_text("format v3\n" + valid + " " + "x" * 9000 + "\nkeep\n", "utf-8")
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        # a marker without its newline (the file ends there) is not the marker either
+        self.export.write_text("format v3\n" + valid, "utf-8")
+        self.assertIn("was not written by source_pages.py", sp.clear_readings("paper"))
+        self.assertTrue(self.export.exists())
+
+    def test_a_file_taking_the_name_meanwhile_is_kept(self):
+        Path("sourcetext").mkdir(exist_ok=True)
+        self.export.write_text("format v3\np2 | x | text | a reader's reading\n", "utf-8")
+        real = sp._link_back
+        def taken(src, dst):
+            Path(dst).write_text("format v3\np2 | x | text | written meanwhile\n", "utf-8")
+            return real(src, dst)
+        sp._link_back = taken
+        try:
+            problem = sp.clear_readings("paper")
+        finally:
+            sp._link_back = real
+        self.assertIn("kept as", problem)
+        kept = [p for p in Path("sourcetext").iterdir() if ".kept-" in p.name]
+        self.assertEqual(len(kept), 1)
+        self.assertIn("a reader's reading", kept[0].read_text("utf-8"))
+        self.assertIn("written meanwhile", self.export.read_text("utf-8"))
+        self.assertFalse([p for p in Path("sourcetext").iterdir() if ".aside-" in p.name])
+
+    def test_creating_never_overwrites_a_file_that_appeared(self):
+        real = sp._link_back
+        def appeared(src, dst):
+            if not Path(dst).exists():
+                Path(dst).write_text("format v3\np2 | x | text | appeared\n", "utf-8")
+            return real(src, dst)
+        sp._link_back = appeared
+        try:
+            self.confirm()
+        finally:
+            sp._link_back = real
+        self.assertIn("appeared", self.export.read_text("utf-8"))
+        self.assertFalse([p for p in Path("sourcetext").iterdir() if p.name.endswith(".tmp")])
+
     def test_hsenv_markup_is_never_exported(self):
         # '[value red: blue]' is hsenv reader syntax: exported as is it would confirm 'Choose blue now.'
         for story in ("Choose [value red: blue] now.", "Choose [uncertain] now.", "bold | text"):
