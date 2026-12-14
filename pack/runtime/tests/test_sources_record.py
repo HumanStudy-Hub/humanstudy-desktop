@@ -71,5 +71,31 @@ class Record(unittest.TestCase):
         self.assertEqual(entry["license"], "unknown", "the old MIT record was for another file")
 
 
+    def build_with(self, records):
+        (self.root / "sources" / "SOURCE.json").write_text(json.dumps({"files": records}), "utf-8")
+        data = sources.build(self.root)
+        entries = [f for f in data["files"] if sources.norm_rel(f["path"]) == self.rel]
+        self.assertEqual(len(entries), 1, "duplicates collapse into one canonical record")
+        return entries[0]
+
+    def test_privacy_recorded_under_another_spelling_is_kept(self):
+        sha = sources.sha256(self.root / self.rel)
+        entry = self.build_with([{"path": "./sources//supplement.csv", "sha256": sha, "private": True},
+                                 {"path": self.rel, "sha256": sha, "license": "MIT"}])
+        self.assertIs(entry["private"], True)
+        entry = self.build_with([{"path": "Sources/Supplement.csv", "license": "researcher-supplied", "licenseEvidence": "mine"},
+                                 {"path": self.rel, "sha256": sha, "license": "MIT"}])
+        self.assertEqual((entry["license"], entry["licenseEvidence"]), ("researcher-supplied", "mine"))
+
+    def test_privacy_in_an_earlier_duplicate_is_kept(self):
+        sha = sources.sha256(self.root / self.rel)
+        entry = self.build_with([{"path": self.rel, "sha256": sha, "license": "researcher-supplied"},
+                                 {"path": self.rel, "sha256": sha, "license": "MIT"}])
+        self.assertEqual(entry["license"], "researcher-supplied")
+        entry = self.build_with([{"path": self.rel, "private": True}, {"path": self.rel, "sha256": sha, "license": "MIT"}])
+        self.assertIs(entry["private"], True)
+        self.assertEqual(entry["license"], "MIT", "the last record still gives the licence of this very file")
+
+
 if __name__ == "__main__":
     unittest.main()

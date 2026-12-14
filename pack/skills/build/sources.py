@@ -28,6 +28,7 @@ Standard library (the PDF reader of check_quotes.py when available).
 import argparse
 import hashlib
 import json
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -164,6 +165,15 @@ LICENCE_KEYS = ("license", "licenseEvidence", "batchLicence")
 CHANGED_NOTE = "licence needs re-checking: the file changed since its licence was recorded"
 
 
+def norm_rel(rel):
+    """check_materials.py norm_rel: '\\' to '/', posixpath.normpath, leading '/' removed, '.' to ''."""
+    rel = str(rel or "").replace("\\", "/")
+    if not rel:
+        return ""
+    rel = posixpath.normpath(rel)
+    return "" if rel == "." else rel.lstrip("/")
+
+
 def record(root, rel, old):
     path = root / rel
     entry = dict(old or {})
@@ -195,11 +205,33 @@ def build(root, licenses=None, evidence=None, extra=None):
     root = Path(root).resolve()
     program = load(root / "program.json") or {}
     old = load(root / NAME) or {}
-    known = {f.get("path"): f for f in old.get("files") or [] if isinstance(f, dict)}
+    records = [f for f in old.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)]
+    # One canonical record per file: the last record whose normalised path (check_materials norm_rel) is the file's.
+    known = {norm_rel(f["path"]): f for f in records}
+    # Privacy designations from EVERY record of the file (any spelling of its path, any case, earlier duplicates
+    # too) are carried into the refreshed record: a refresh never makes a private file look public.
+    privacy = {}
+    for f in records:
+        mark = privacy.setdefault(norm_rel(f["path"]).lower(), {})
+        if f.get("private") is True:
+            mark["private"] = True
+        if str(f.get("license") or "").strip().lower() == RESEARCHER_LICENSE:
+            mark["researcher"] = f.get("licenseEvidence") or mark.get("researcher") or ""
     paper = paper_name(root, program)
     if isinstance(old.get("pdf"), dict) and old["pdf"].get("filename"):
-        known.setdefault(old["pdf"]["filename"], {k: v for k, v in old["pdf"].items() if k in ("license", "licenseEvidence", "sha256")})
-    files = [record(root, rel, known.get(rel)) for rel in source_files(root, program)]
+        known.setdefault(norm_rel(old["pdf"]["filename"]), {k: v for k, v in old["pdf"].items() if k in ("license", "licenseEvidence", "sha256")})
+    files = []
+    for rel in source_files(root, program):
+        entry = record(root, rel, known.get(norm_rel(rel)))
+        mark = privacy.get(norm_rel(rel).lower(), {})
+        if mark.get("private"):
+            entry["private"] = True
+        if "researcher" in mark:
+            entry["license"] = RESEARCHER_LICENSE
+            if mark["researcher"] and not entry.get("licenseEvidence"):
+                entry["licenseEvidence"] = mark["researcher"]
+            entry.pop("licenseNote", None)
+        files.append(entry)
     for f in files:
         if f.get("license") in (None, "", "unknown") and f["path"].lower().endswith(".pdf"):
             printed = printed_license(root / f["path"])
