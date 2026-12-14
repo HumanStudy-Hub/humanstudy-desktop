@@ -29,7 +29,8 @@ def _num(v) -> str:
 
 
 UNSIGNED = {"phi", "cramers_v"}   # no direction to compare
-INCONSISTENT = __import__("re").compile(r"inconsisten|implausib|duplicat|mismatch|contradict|does not add up|typo", __import__("re").I)
+INCONSISTENT = __import__("re").compile(r"inconsisten|implausib|duplicat|mismatch|contradict|does not add up"
+                                        r"|typo\w*\s+in\s+(?:the\s+)?(?:printed\s+)?(?:number|value|column|cell|table|statistic)", __import__("re").I)
 
 
 def human_side(e: dict, metric: str | None = None) -> tuple[float | None, str, str | None]:
@@ -99,8 +100,9 @@ def rows(protocol: dict, effects: dict) -> list[dict]:
         # Why a comparison was skipped, only as established here (never guessed): the words follow these codes.
         skip = None if same is not None else (
             "no_human" if h is None else "no_ai" if a is None
-            else "metric_differs" if hmetric is not None and block.get("metric") and hmetric != block.get("metric")
-            else "metric_unknown" if hmetric is None
+            else "metric_differs" if isinstance(hmetric, str) and hmetric.strip() and isinstance(block.get("metric"), str)
+                and block["metric"].strip() and hmetric != block["metric"]
+            else "metric_unknown" if not (isinstance(hmetric, str) and hmetric.strip())
             else "no_direction_claimed" if e.get("direction_claimed") is False
             else "unsigned" if hmetric in UNSIGNED or block.get("metric") in UNSIGNED
             # `suspect` marks a printed value the checks found implausible (hsenv checks.py); say "inconsistent" only

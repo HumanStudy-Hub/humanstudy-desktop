@@ -10,6 +10,7 @@ import { estimateRun, hasParticipantData, headline, isResult, parseProgress, par
 import { packageStamp, readinessStamp, runConfirmation, type PackageProblem, type PackageReadiness } from '../../shared/package-readiness'
 import { shortModelName } from './ModelPicker'
 import { isMaterialGap } from '../../shared/material-gap'
+import { shownGroups } from '../../shared/protocol-arms'
 import { formatTokens, MAX_PER_CONDITION, protocolRunLimits, runLimits } from '../../shared/run-limits'
 import { ArtifactFrame, type ArtifactStudy } from './ArtifactFrame'
 import { versionedUrl } from '../../shared/file-version'
@@ -133,6 +134,7 @@ export function SimulationPanel(props: Props) {
   const blockedArms = armList.filter((a) => !a.runnable)
   const runnableMore = readiness?.protocol?.runnableMore ?? 0
   const blockedMore = readiness?.protocol?.blockedMore ?? 0
+  const shownArms = shownGroups(armList, route === 'protocol' ? runConditions as string[] : [], runnableMore)
   // Two groups with the same label are told apart by their id, in muted text.
   const sameLabel = (label: string) => armList.filter((a) => a.label === label).length > 1
   const armName = (a: { id: string; label: string }) => <>{a.label}{sameLabel(a.label) && a.label !== a.id && <span className="muted small"> ({a.id})</span>}</>
@@ -420,8 +422,8 @@ export function SimulationPanel(props: Props) {
                 <dt>{t('sim.conditions')}</dt>
                 <dd>{route === 'protocol'
                   ? (runConditions as string[]).length
-                    ? <ul className="sim-groups">{(runConditions as string[]).map((id) => <li key={id} title={id}>{armName({ id, label: armLabel(id) })}</li>)}
-                        {runnableMore > 0 && <li className="muted">{t('sim.groups_more', { n: runnableMore })}</li>}</ul>
+                    ? <ul className="sim-groups">{shownArms.ids.map((id) => <li key={id} title={id}>{armName({ id, label: armLabel(id) })}</li>)}
+                        {shownArms.more > 0 && <li className="muted">{t('sim.groups_more', { n: shownArms.more })}</li>}</ul>
                     : t('sim.one_group')
                   : plan.conditions.length ? plan.conditions.map((c) => c.label).join(t('sim.list_sep')) : t('sim.one_group')}</dd>
                 <dt>{t('sim.participants')}</dt>

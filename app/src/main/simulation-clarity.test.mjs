@@ -44,11 +44,14 @@ protocol = {"id": "p", "meta": {"title": "T"}, "analysis": {"effects": [
   eff("unres", direction_unresolved=True, reported={"value": 0.2, "metric": "risk_difference"}),
   eff("noai", reported={"value": 0.2, "metric": "risk_difference"}),
   eff("nometric", reported={"value": 0.2}),
+  eff("emptymetric", reported={"value": 0.2, "metric": ""}),
+  eff("typoname", suspect="typo in author name", reported={"value": 0.2, "metric": "risk_difference"}),
+  eff("typocol", suspect="typo in the printed value of column 3", reported={"value": 0.2, "metric": "risk_difference"}),
   eff("uns", reported={"value": 0.3, "metric": "phi"}),
   eff("nohum"), eff("noclaim", direction_claimed=False, reported={"value": 0.2, "metric": "risk_difference"}),
   eff("esc", label="<script>x</script>", reported={"value": 0.2, "metric": "risk_difference"})]}}
 blk = lambda i, m="risk_difference": {"effectId": i, "status": "computed", "value": 0.1, "metric": m, "cells": {}}
-effects = {"pooled": [blk("flag"), blk("incons"), blk("unres"), blk("nometric"), blk("uns", "phi"), blk("nohum"), blk("noclaim"), blk("esc")]}
+effects = {"pooled": [blk("emptymetric"), blk("typoname"), blk("typocol"), blk("flag"), blk("incons"), blk("unres"), blk("nometric"), blk("uns", "phi"), blk("nohum"), blk("noclaim"), blk("esc")]}
 table = P.rows(protocol, effects)
 run = {"evaluation": {"plan": {"official": False}, "rewards": {
   "loglik-v0": {"value": None, "not_computable": 1, "reasons": {"needs individual human data (Kind B, §8.4); not available in this sandbox": 1}},
@@ -63,6 +66,9 @@ print(json.dumps({"en": P.page(protocol, run, table, None), "zh": P.page(protoco
   assert.match(front, /incons: not compared, because the paper(?:'|&#x27;)s printed numbers for this effect look inconsistent\./)
   assert.match(front, /noai: not compared; the AI result is not available \(see Technical details\)\./)
   assert.match(front, /nometric: not compared \(see Technical details\)\./, 'an unstated metric is not called "different"')
+  assert.match(front, /emptymetric: not compared \(see Technical details\)\./, 'an empty metric is not called "different"')
+  assert.match(front, /typoname: not compared; flagged by the checks/, 'a typo elsewhere is not an inconsistent number')
+  assert.match(front, /typocol: not compared, because the paper(?:'|&#x27;)s printed numbers for this effect look inconsistent/)
   assert.ok(!/uncertain/.test(front))
   assert.match(front, /not available \(see Technical details\)/, 'table: a missing AI result is neutral')
   assert.match(front, /not compared \(the paper prints no comparable number\)/, 'table: a missing human number says so')
@@ -90,7 +96,20 @@ test('material gaps: the build gap labels, or material words in en/zh; never mod
     for (const yes of ['Original story wording is missing (source_unavailable).', 'not_reported', 'The questionnaire is in the supplement',
       'Prompt and story wording for the LLM condition are missing', '论文中没有原文', '缺少问卷材料'])
       assert.equal(isMaterialGap(yes), true, yes)
-    for (const no of ['The model is unavailable', 'Hosted allowance exhausted', 'runtime not installed', '模型不可用', '', undefined])
+    for (const no of ['The model is unavailable', 'Hosted allowance exhausted', 'runtime not installed', '模型不可用', '下载问卷材料超时', '引擎出错', '预算不足', '密钥无效', '', undefined])
       assert.equal(isMaterialGap(no), false, String(no))
+  } finally { rmSync(out, { recursive: true, force: true }) }
+})
+
+test('plan groups: the capped list plus its count, never every id plus a count', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'groups-'))
+  try {
+    await build({ entryPoints: [join(here, '../shared/protocol-arms.ts')], bundle: true, platform: 'node', format: 'esm', outfile: join(out, 'a.mjs'), logLevel: 'error' })
+    const { shownGroups } = await import(pathToFileURL(join(out, 'a.mjs')).href)
+    const list = Array.from({ length: 60 }, (_, i) => ({ id: 'r' + i, label: 'R' + i, runnable: i !== 0 }))
+    const all = Array.from({ length: 70 }, (_, i) => 'r' + i).filter((id) => id !== 'r0')
+    const s = shownGroups(list, all, 10)
+    assert.equal(s.ids.length + s.more, all.length, 'each runnable group counted once')
+    assert.deepEqual(shownGroups([], ['a', 'b'], 7), { ids: ['a', 'b'], more: 0 })
   } finally { rmSync(out, { recursive: true, force: true }) }
 })
