@@ -7,6 +7,9 @@ import { basename, join } from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { CONTRACT_VERSION, CONTENT_BUCKET, EVENTS, LIMITS, MANIFEST_FORMAT, researchUuid, scrubResearchString, scrubResearchValue, validateResearchEvent, type ResearchEvent, type ResearchContentRow, type ContentRef } from '../shared/research-contract'
 
+/** The signed-in account changed during an upload: it stops without sending or reporting an error. */
+class AccountSwitched extends Error { constructor() { super('The signed-in account changed; nothing was sent.') } }
+
 export const SOURCE_CONSENT_VERSION = 3
 export interface ResearchAuth { supabaseUrl: string; supabaseKey: string; accessToken: string; userId: string }
 interface Options {
@@ -44,11 +47,17 @@ export function createResearchCollector(options: Options) {
   const fetcher = options.fetch ?? fetch
   let chain: Promise<unknown> = Promise.resolve(), flushing: Promise<void> | null = null
   let lastError: string | undefined
+  /** The account an error happened for: another account signed in later never sees it (nor the paths it names). */
+  let errorOwner: string | null = null
+  const ownerNow = (): string | null => (options.ownerId ? options.ownerId() : null)
+  /** `owner`: the account the failed operation ran for, captured when it started (not whoever is signed in now). */
+  const setError = (message: string | undefined, owner: string | null): void => { lastError = message; errorOwner = owner }
   const sessions = new Map<string, { id: string; seq: number; install: string; owner: string; visit?: string }>()
   const sessionKey = (owner: string, visit = options.visitId?.()) => `${owner}:${visit ?? ''}`
   const checkpoints = new Map<string, { id: string; seq: number }>()
   const run = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn); chain = next.catch(e => { lastError = e instanceof Error ? e.message : 'Research capture needs retry.' }); return next
+    const owner = ownerNow()
+    const next = chain.then(fn); chain = next.catch(e => { if (!(e instanceof AccountSwitched)) setError(e instanceof Error ? e.message : 'Research capture needs retry.', owner) }); return next
   }
   async function identity(requireAgreement = true): Promise<ResearchAuth | null> {
     if (requireAgreement && !options.allowed()) return null
@@ -272,6 +281,9 @@ export function createResearchCollector(options: Options) {
   }
   async function deliveryRequest(auth: ResearchAuth, path: string, init: RequestInit = {}) {
     ensureDelivery()
+    // Immediately before every write (consents, events, content): the signed-in account must still be the one whose
+    // credentials these are. If another account signed in meanwhile, nothing is sent and nothing is attributed.
+    if (init.method && init.method !== 'GET' && options.ownerId && ownerNow() !== auth.userId) throw new AccountSwitched()
     const response = await request(auth, path, { ...init, signal: options.deliverySignal })
     ensureDelivery()
     return response
@@ -311,12 +323,18 @@ export function createResearchCollector(options: Options) {
   }
   async function flush(): Promise<void> {
     if (flushing) return flushing
+    // The account this upload runs for: set once its credentials are known (auth.userId), else the account signed in
+    // when it starts sending. Errors are attributed to it, never to an account that signed in meanwhile.
+    let flushOwner: string | null = null
     flushing = (async () => {
       // Network waits never occupy the capture queue. A slow upload must not leave new user
       // interactions only in memory until a 20-second request timeout finishes.
       await chain
+      flushOwner = ownerNow()
       if (!options.allowed()) return
       let auth = await identity()
+      if (auth && options.ownerId && ownerNow() !== auth.userId) { flushOwner = null; return } // switched: send nothing
+      if (auth) flushOwner = auth.userId
       if (!auth) throw new Error('Research upload needs a valid sign-in. Saved records are kept on this device.')
       const root = await ownerDir(auth.userId)
       const who = await deliveryRequest(auth, '/auth/v1/user')
@@ -387,17 +405,17 @@ export function createResearchCollector(options: Options) {
             await unlink(join(root, 'content', f))
           }
       })
-      lastError = rejection
-    })().catch(e => { lastError = e instanceof Error ? e.message : 'Research upload failed.' }).finally(() => { flushing = null })
+      setError(rejection, flushOwner)
+    })().catch(e => { if (!(e instanceof AccountSwitched)) setError(e instanceof Error ? e.message : 'Research upload failed.', flushOwner) }).finally(() => { flushing = null })
     return flushing
   }
   async function pending(): Promise<number> {
     const owner = await localOwner(); if (!owner) return 0
     const root = await ownerDir(owner)
     const rejected = (await readdir(join(root, 'rejected'))).filter(f => f.endsWith('.json')).length
-    if (rejected) lastError = 'A rejected research record is retained locally for review.'
+    if (rejected) setError('A rejected research record is retained locally for review.', owner)
     const previous = options.previousRoot ? await localEvents(join(options.previousRoot, owner)) : 0
-    if (previous && !lastError) lastError = 'Earlier research records are retained locally for review and export.'
+    if (previous && !lastError) setError('Earlier research records are retained locally for review and export.', owner)
     return (await readdir(join(root, 'events'))).filter(f => f.endsWith('.json')).length + rejected + previous
   }
   async function localEvents(root: string): Promise<number> {
@@ -445,5 +463,5 @@ export function createResearchCollector(options: Options) {
     files['research-v1/README.txt'] = Buffer.from('Object metadata is in research_content.json. Decompress gzip objects before reading. For a manifest, decompress each part and concatenate in the declared order; then verify the original SHA-256. Original source bytes are preserved. verified_at distinguishes server-checked content from uploaded content.')
     return files
   }
-  return { capture, end, queueSource, queueArtifact, flush, pending, exportFiles, error: () => lastError }
+  return { capture, end, queueSource, queueArtifact, flush, pending, exportFiles, error: () => (!options.ownerId || errorOwner === options.ownerId() ? lastError : undefined) }
 }

@@ -1,4 +1,5 @@
 import { NATIVE_TURNS, NATIVE_MUTATIONS, type NativeRequest, type NativeSelection } from '../shared/native'
+import { refuseAppPrivate } from './app-private'
 import { nativeMessages } from './native-history'
 import { createHash, randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
@@ -743,6 +744,8 @@ app.whenReady().then(() => {
     const out: ProjectFile[] = []
     for (const src of paths) {
       if (typeof src !== 'string' || !(await stat(src)).isFile()) continue
+      // Never from the app's private stores (another account's research data, keys, settings): see import-guard.ts.
+      refuseAppPrivate(src) // never another account's research data, keys or settings (app-private.ts)
       let name = basename(src)
       let target: string
       if (!paperTaken && extname(name).toLowerCase() === '.pdf') {
@@ -1054,6 +1057,7 @@ app.whenReady().then(() => {
     if (typeof path !== 'string' || !path) return { ok: false, code: 'not-package' }
     const file = resolve(path)
     try {
+      refuseAppPrivate(file)
       const out = await importStudy(file, ensureProjectsRoot())
       // The app's own agent files are not in a study file (they may hold a provider key): install this version's.
       await refreshPack(out.dir).catch(() => undefined)

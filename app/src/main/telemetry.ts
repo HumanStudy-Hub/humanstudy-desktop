@@ -19,7 +19,7 @@ import { strToU8, zipSync } from 'fflate'
 import { getAccount } from './account'
 import { getSettings } from './settings'
 import { loadPrivateIndexDir } from './private-index'
-import { accountHash, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
+import { accountHash, createProjectOwnership, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
 import { createReplay, REPLAY_FLUSH_MS, type Replay, type ReplayFile, type ReplayFs } from './replay-core'
 import type { Capture } from './threads-core'
 import type { KernelEvent } from './kernel-types'
@@ -147,6 +147,7 @@ export function noteImport(projectDir: string, rel: string, ref?: ActionRef): vo
 const createdBy = new Map<string, { ref: ActionRef; at: number }>()
 const buildParent = new Map<string, string>() // kernel session -> operation that authorized the build
 export function noteProjectCreated(dir: string, ref?: ActionRef): void {
+  noteProjectOwner(dir)
   if (!ref) return
   createdBy.set(resolve(dir), { ref, at: Date.now() })
   noteImport(dir, 'paper.pdf', ref)
@@ -203,6 +204,27 @@ async function queueProjectSources(projectDir: string): Promise<void> {
 
 // ---- project ids ----------------------------------------------------------------------
 const projectIds = new Map<string, string>() // id -> absolute dir
+// Threat model: the app's own renderer is trusted, study artifacts/iframes are not; the aim is that in normal use no
+// account sees another account's data on a shared computer or after an account switch (cloud: one sandbox per user).
+// Ownership for "Download my data" (details in telemetry-core.ts createProjectOwnership): registered only by the
+// explicit open (telemetry:projectId) and create flows, bound to the account signed in then; never by projectIdFor
+// lookups or project:read refreshes.
+const ownership = createProjectOwnership({
+  signedIn: () => signedInHash(),
+  consented: () => getTelemetry().status().usage,
+  projectId: (dir) => projectIdFor(dir),
+})
+function noteProjectOwner(projectDir: string): void {
+  ownership.opened(projectDir)
+}
+const signedInHash = (): string | null => {
+  try {
+    const email = getAccount().status().email
+    return email ? accountHash(email) : null
+  } catch {
+    return null
+  }
+}
 /**
  * The random research id stored in <project>/.humanstudy/project.json; added when missing. Only
  * HumanStudy projects (folders that already carry the marker file) get one, so tracking never
@@ -396,6 +418,7 @@ const errorLine = (err: unknown): string =>
 const seenFiles = new Map<string, Set<string>>()
 /** Emits artifact.created / export.created for files that appear in an open project. */
 export function noteProjectFiles(snap: ProjectSnapshot): void {
+  // No ownership here: project:read also runs as a background refresh, which may follow an account switch.
   if (snap.tree.some(entry => entry.rel === 'protocol.json')) noteFsChange(snap.dir, 'protocol.json')
   if (snap.program) noteFsChange(snap.dir, 'program.json') // baseline version when the project opens
   const now = new Set([...snap.artifacts.map((f) => `artifacts/${f.name}`), ...snap.exports.map((f) => `exports/${f.name}`)])
@@ -778,7 +801,7 @@ export async function exportMyData(parent?: BrowserWindow | null): Promise<strin
   })
   files['events-unsent.json'] = strToU8(JSON.stringify(pending, null, 1))
   // Threads of the projects opened in this app run (conversation events carry the rest).
-  for (const [id, root] of projectIds) {
+  for (const [id, root] of ownership.exportable(projectIds, currentAcct)) {
     const tdir = join(root, '.humanstudy', 'threads')
     let names: string[] = []
     try {
@@ -846,7 +869,8 @@ export function registerTelemetry(): void {
       noteFsChange(rendererProjectDir, 'program.json')
       void queueProjectSources(rendererProjectDir).then(() => sourceCollector().flush()).catch(() => undefined)
     }
-    if (!st.content) getReplay().clearLocal() // withdrawn: nothing recorded stays on disk
+    // Withdrawn: nothing this account recorded stays on disk (other accounts' unsent recordings are not touched).
+    if (!st.content) { const who = signedInHash(); if (who) getReplay().clearLocal(who) }
     return st
   })
   ipcMain.handle('telemetry:sessionId', () => t.sessionId)
@@ -944,6 +968,8 @@ export function registerTelemetry(): void {
   ipcMain.handle('telemetry:projectId', (_e, projectDir: string | null) => {
     rendererProjectDir = typeof projectDir === 'string' && projectDir ? resolve(projectDir) : undefined
     if (!rendererProjectDir || !t.status().usage) return null
+    // The explicit open (App.tsx openProject): the signed-in account opened this project. Projects-folder projects only.
+    if (inProjects(rendererProjectDir)) noteProjectOwner(rendererProjectDir)
     void queueProjectSources(rendererProjectDir).catch(() => undefined)
     return projectIdFor(rendererProjectDir)
   })
