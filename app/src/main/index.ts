@@ -205,8 +205,9 @@ function rememberRoute(id: string, route: string): void {
 const currentRoute = (): string => process.env.HUMANSTUDY_OWN_PROVIDER ? `own:${process.env.HUMANSTUDY_OWN_PROVIDER}` : process.env.HUMANSTUDY_PROVIDER || 'none'
 function assertSameRoute(id: string): void {
   syncAccess()
-  const route = routes()[id] ?? kernelRoute.get(kernelFor(id))
-  if (route !== undefined && route !== currentRoute()) throw new Error(ROUTE_CHANGED)
+  // Both the route the conversation started on and the route of the kernel it is bound to must be the current one.
+  const now = currentRoute()
+  for (const route of [routes()[id], kernelRoute.get(kernelFor(id))]) if (route !== undefined && route !== now) throw new Error(ROUTE_CHANGED)
 }
 function currentKernel(): Kernel {
   if (!kernel) {
@@ -1443,7 +1444,7 @@ app.whenReady().then(() => {
       const current=await k.native(next,{operation:'session'}) as {title:string;directory:string;revert?:{messageID:string}}
       const history=await k.native(next,{operation:'history'}) as any[]
       const dir=ownedPath(k.directory?.(next)??current.directory)
-      if(['open','fork'].includes(request.operation)){sessionKernel.set(next,k);if(!routes()[next])rememberRoute(next,routes()[sid]??kernelRoute.get(k)??currentRoute());sessionProject.set(next,dir);paperBuilds.bind(next,dir);notify.noteSession(next,dir);telemetry.trackSessionStart(next,dir,kernelName(k),Date.now())}
+      if(['open','fork'].includes(request.operation)){const was=routes()[request.operation==='open'?next:sid],kr=kernelRoute.get(k);if(was&&kr&&was!==kr)throw new Error(ROUTE_CHANGED);sessionKernel.set(next,k);if(!routes()[next])rememberRoute(next,routes()[sid]??kernelRoute.get(k)??currentRoute());sessionProject.set(next,dir);paperBuilds.bind(next,dir);notify.noteSession(next,dir);telemetry.trackSessionStart(next,dir,kernelName(k),Date.now())}
       const thread=await threads().fromNative(dir,next,nativeMessages(history,current.revert?.messageID),current.title,!['open','fork'].includes(request.operation))
       if(request.operation==='fork'){
         const catalog=await k.native(next,{operation:'catalog'}) as {selection:NativeSelection}
