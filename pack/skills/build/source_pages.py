@@ -147,6 +147,15 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def _read_inside(rel):
+    """Text of a project-relative file, refused when it or a folder above it is a link or it leaves the project."""
+    path = _no_links(Path(rel).parent) / Path(rel).name
+    if path.is_symlink():
+        raise ArchiveError("%s is a link; the archive never reads through links" % rel)
+    _inside(rel)
+    return path.read_text("utf-8")
+
+
 # --------------------------------------------------------------------------- planning
 
 def garbled(text):
@@ -260,10 +269,10 @@ def plan(pdf, source):
     pages = plan_pages(pdf_path)
     digest = _sha256(pdf_path)
     old = folder / "plan.json"
-    if old.is_file():
+    if (_project() / old).is_file() or (_project() / old).is_symlink():
         try:
-            previous = json.loads(old.read_text("utf-8")).get("pdf_sha256")
-        except Exception:
+            previous = json.loads(_read_inside(old)).get("pdf_sha256")
+        except (ArchiveError, ValueError, OSError):
             previous = None
         if previous and previous != digest:
             existing = sorted(p.name for p in _no_links(folder).glob("page-*.md"))
@@ -298,9 +307,9 @@ def plan(pdf, source):
 
 def _load_plan(source):
     path = _page_dir(source) / "plan.json"
-    if not (_project() / path).is_file():
+    if not (_project() / path).is_file() and not (_project() / path).is_symlink():
         raise ArchiveError("No plan yet: run `source_pages.py plan <pdf> --source %s` first." % source)
-    return json.loads((_project() / path).read_text("utf-8"))
+    return json.loads(_read_inside(path))
 
 
 def render(pdf, source, later=False, pages=None):
@@ -396,7 +405,7 @@ def normalise(text):
     character count: 're-sign' is not 'resign'. Never used to change the stored text."""
     t = unicodedata.normalize("NFC", text)
     t = t.replace("‘", "'").replace("’", "'").replace("“", '"').replace("”", '"')
-    t = re.sub(r"[‒-―−]", "–", t)   # figure/en/em dashes, minus: one dash (hyphens untouched)
+    t = re.sub(r"[\u2012-\u2015]", "\u2013", t)   # figure/en/em dashes: one dash (hyphens and the minus sign untouched)
     return re.sub(r"\s+", " ", t).strip()
 
 
@@ -413,10 +422,14 @@ def _independent(first, second):
         return False
 
 
+PAGE_NAME_RE = re.compile(r"page-(\d{3,})(\.second)?\.md")
+
+
 def check(source, strict=False):
     root = _project()
     folder = _page_dir(source)
     plan = _load_plan(source)
+    _no_links(folder)
     digest = plan.get("pdf_sha256") or ""
     pdf = plan.get("pdf")
     problems, pending, unconfirmed, disputed, stale, pages = [], [], [], [], [], {}
@@ -424,30 +437,43 @@ def check(source, strict=False):
         current = _sha256(_inside(pdf)) if pdf else None
     except (ArchiveError, OSError):
         current = None
-    if current is not None and current != digest:
-        problems.append("%s changed since plan.json: run `source_pages.py plan` again and re-read the pages" % pdf)
-    for entry in plan.get("pages", []):
-        page = entry["page"]
+    # A missing or changed PDF makes every reading stale: nothing is confirmed until the pages are read again.
+    pdf_ok = current is not None and current == digest
+    if not pdf_ok:
+        problems.append("%s %s since plan.json: run `source_pages.py plan` again and re-read the pages"
+                        % (pdf or "the PDF", "is missing" if current is None else "changed"))
+    planned = {e["page"]: e for e in plan.get("pages", [])}
+    # Page files outside the plan (a shorter PDF re-planned) are stale, never silently ignored.
+    for path in sorted((root / folder).glob("page-*.md")):
+        m = PAGE_NAME_RE.fullmatch(path.name)
+        if not m:
+            problems.append("%s: not a page-file name (page-NNN.md / page-NNN.second.md)" % path.relative_to(root))
+        elif int(m.group(1)) not in planned:
+            problems.append("%s: page %s is not in this PDF's plan (stale)" % (path.relative_to(root), int(m.group(1))))
+            stale.append(int(m.group(1)))
+    for page, entry in sorted(planned.items()):
         path = root / page_file(source, page)
-        if not path.is_file():
+        if not path.is_file() and not path.is_symlink():
             if entry.get("priority") == "now":
                 pending.append(page)
             continue
-        if path.is_symlink():
-            problems.append("%s: is a link; page files are regular files" % path.relative_to(root))
-            continue
         rel = path.relative_to(root)
+        if path.is_symlink():
+            problems.append("%s: is a link; page files are regular files" % rel)
+            continue
         fields, sections, errors = parse_page(path.read_text("utf-8"))
-        problems += ["%s: %s" % (rel, e) for e in errors]
-        if fields.get("page") not in (None, page):
-            problems.append("%s: says page %s" % (rel, fields.get("page")))
-        if fields.get("source") not in (None, source):
-            problems.append("%s: says source %s" % (rel, fields.get("source")))
+        # The page and the source come from the file's place; what the file says must agree.
+        if fields.get("page") != page:
+            errors.append("says page %s, but it is the file of page %d" % (fields.get("page"), page))
+        if fields.get("source") != source:
+            errors.append("says source %s, but it is in the archive of %s" % (fields.get("source"), source))
         if fields.get("pdf-sha256") and fields.get("pdf-sha256") != digest[:12]:
+            errors.append("read from another version of the PDF (stale): read the page again")
+        if not pdf_ok or fields.get("pdf-sha256") != digest[:12]:
             stale.append(page)
-            problems.append("%s: read from another version of the PDF (stale): read the page again" % rel)
         if entry.get("needs_image") and entry.get("priority") != "if relevant" and fields.get("read") == "text-layer":
-            problems.append("%s: this page needs its image (%s) but says 'read: text-layer'" % (rel, "; ".join(entry["why"])))
+            errors.append("this page needs its image (%s) but says 'read: text-layer'" % "; ".join(entry["why"]))
+        problems += ["%s: %s" % (rel, e) for e in errors]
         second, second_ok = {}, False
         spath = root / page_file(source, page, second=True)
         if spath.exists() or spath.is_symlink():
@@ -456,34 +482,36 @@ def check(source, strict=False):
                 problems.append("%s: not an independent second reading (a link to, or the same file as, the first)" % srel)
             else:
                 sfields, ssections, serrors = parse_page(spath.read_text("utf-8"))
+                if sfields.get("page") != page:
+                    serrors.append("says page %s, but it is the second reading of page %d" % (sfields.get("page"), page))
+                if sfields.get("source") != source:
+                    serrors.append("says source %s, but it is in the archive of %s" % (sfields.get("source"), source))
+                if sfields.get("pdf-sha256") != digest[:12]:
+                    serrors.append("pdf-sha256 differs from plan.json (another version of the PDF)")
                 problems += ["%s: %s" % (srel, e) for e in serrors]
-                mismatch = [k for k in ("page", "source", "pdf-sha256") if sfields.get(k) != fields.get(k)]
-                if mismatch:
-                    problems.append("%s: %s differ from the first reading" % (srel, ", ".join(mismatch)))
-                second_ok = not serrors and not mismatch
+                second_ok = not serrors
                 second = {t: body for t, tag, body in ssections if tag == "image-read verbatim"}
         counts = {tag: 0 for tag in TAGS}
         verbatim = []
+        # Any validation error in either reading, or a stale reading, leaves every verbatim section unconfirmed.
+        comparable = second_ok and not errors and page not in stale
         for title, tag, body in sections:
             counts[tag] += 1
             if tag != "image-read verbatim":
                 continue
-            other = second.get(title) if second_ok else None
-            if page in stale or errors:
-                state = "unconfirmed"
-            elif other is None:
-                state = "unconfirmed"
-            else:
-                state = "confirmed" if normalise(other) == normalise(body) else "disputed"
+            other = second.get(title) if comparable else None
+            state = ("unconfirmed" if other is None
+                     else "confirmed" if normalise(other) == normalise(body) else "disputed")
             verbatim.append({"section": title, "state": state})
             (unconfirmed if state == "unconfirmed" else disputed if state == "disputed" else []).append(
                 "page %d: %s" % (page, title))
         pages[str(page)] = {"file": path.name, "read": fields.get("read"), "text_layer": fields.get("text-layer"),
                             "sections": counts, "verbatim": verbatim, "sha256": _sha256(path),
                             "second_reading": spath.name if second_ok else None, "stale": page in stale}
-    index = {"source": source, "pdf": pdf, "pdf_sha256": digest,
-             "pages_total": len(plan.get("pages", [])), "pages_archived": len(pages),
-             "pages_needing_image": sum(1 for e in plan.get("pages", []) if e.get("needs_image")),
+    stale = sorted(set(stale))
+    index = {"source": source, "pdf": pdf, "pdf_sha256": digest, "pdf_current": pdf_ok,
+             "pages_total": len(planned), "pages_archived": len(pages),
+             "pages_needing_image": sum(1 for e in planned.values() if e.get("needs_image")),
              "pending": pending, "unconfirmed": unconfirmed, "disputed": disputed, "stale": stale,
              "problems": len(problems), "pages": pages}
     _write_atomic(folder / "index.json", json.dumps(index, indent=2, ensure_ascii=False) + "\n")
@@ -500,7 +528,7 @@ def check(source, strict=False):
                 print("  ... and %d more" % (len(items) - 40))
     if problems:
         return 1
-    return 1 if strict and (pending or unconfirmed or disputed) else 0
+    return 1 if strict and (pending or unconfirmed or disputed or stale) else 0
 
 
 def _ranges(pages):

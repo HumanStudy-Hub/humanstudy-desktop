@@ -155,6 +155,64 @@ class Archive(unittest.TestCase):
         self.assertEqual(target.read_text("utf-8"), "keep")
         self.assertFalse(os.path.islink(str(self.folder / "index.json")))
 
+    # Codex round 2 a: a changed or missing PDF leaves nothing confirmed, everything stale, and --strict fails.
+    def test_changed_or_missing_pdf_unconfirms_everything(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-002.second.md", SECOND)
+        self.assertEqual(self.run_check()[2]["pages"]["2"]["verbatim"][0]["state"], "confirmed")
+        Path("paper.pdf").write_bytes(b"%PDF-1.4 another version")
+        code, _, index = self.run_check(strict=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(index["pages"]["2"]["verbatim"][0]["state"], "unconfirmed")
+        self.assertTrue(index["pages"]["2"]["stale"])
+        self.assertFalse(index["pdf_current"])
+        os.unlink("paper.pdf")
+        code, out, index = self.run_check(strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("is missing", out)
+        self.assertEqual(index["stale"], [2])
+
+    # Codex round 2 b: page and source come from the file's place; a validation error in either reading unconfirms.
+    def test_metadata_cannot_override_the_files_place(self):
+        wrong = PAGE.replace("# Page 2", "# Page 7")
+        self.write("page-002.md", wrong)
+        self.write("page-002.second.md", SECOND.replace("# Page 2", "# Page 7"))
+        code, out, index = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("it is the file of page 2", out)
+        self.assertEqual(index["pages"]["2"]["verbatim"][0]["state"], "unconfirmed")
+        self.write("page-002.md", PAGE.replace("· paper", "· other"))
+        self.write("page-002.second.md", SECOND.replace("· paper", "· other"))
+        code, out, index = self.run_check()
+        self.assertIn("archive of paper", out)
+        self.assertEqual(index["pages"]["2"]["verbatim"][0]["state"], "unconfirmed")
+        self.write("page-002.md", PAGE + "\n## Bad [guess]\nx\n")
+        self.write("page-002.second.md", SECOND)
+        self.assertEqual(self.run_check()[2]["pages"]["2"]["verbatim"][0]["state"], "unconfirmed")
+
+    # Codex round 2 c: the minus sign is not a dash.
+    def test_minus_stays_distinct(self):
+        self.assertNotEqual(sp.normalise("5\u221210"), sp.normalise("5\u201310"))
+        self.assertEqual(sp.normalise("5\u201410"), sp.normalise("5\u201310"))
+
+    # Codex round 2 d: a linked plan.json (or folder) is never read.
+    def test_linked_plan_is_refused(self):
+        outside = Path(tempfile.mkdtemp()) / "plan.json"
+        outside.write_text((self.folder / "plan.json").read_text("utf-8"), "utf-8")
+        os.unlink(str(self.folder / "plan.json"))
+        os.symlink(str(outside), str(self.folder / "plan.json"))
+        with self.assertRaises(SystemExit):
+            self.run_check(strict=True)
+
+    # Codex round 2 e: page files of pages the plan no longer has are stale errors.
+    def test_orphan_page_files_are_stale(self):
+        self.write("page-002.md", PAGE)
+        self.write("page-009.md", PAGE.replace("# Page 2", "# Page 9"))
+        code, out, index = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("page 9 is not in this PDF's plan", out)
+        self.assertIn(9, index["stale"])
+
     def test_structure_errors_fail(self):
         bad = PAGE.replace("[description]", "[guess]").replace("read: image", "read: text-layer")
         self.write("page-002.md", bad)
