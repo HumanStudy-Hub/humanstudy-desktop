@@ -512,6 +512,8 @@ def check(source, strict=False):
             srel = spath.relative_to(root)
             if not _independent(path, spath):
                 problems.append("%s: not an independent second reading (a link to, or the same file as, the first)" % srel)
+            elif not spath.is_file():
+                problems.append("%s: not a regular file" % srel)
             else:
                 sfields, ssections, serrors = parse_page(spath.read_text("utf-8"))
                 if sfields.get("page") != page:

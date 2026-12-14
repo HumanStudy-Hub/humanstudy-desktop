@@ -258,6 +258,16 @@ class Archive(unittest.TestCase):
         self.assertIn("not a regular file", out)
         self.assertIn("without a first reading of page 4", out)
 
+    # Codex round 5: a folder at the second-reading name is reported, never read (and never left confirmed).
+    def test_folder_at_a_second_reading_name(self):
+        self.write("page-002.md", PAGE)
+        (self.folder / "page-002.second.md").mkdir()
+        code, out, _ = self.run_check(strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("not a regular file", out)
+        index = json.loads((self.folder / "index.json").read_text("utf-8"))
+        self.assertNotIn("confirmed", json.dumps(index.get("pages", index)).replace("unconfirmed", ""))
+
     # Codex round 3: a plan.json that is not a plan never crashes.
     def test_plan_that_is_not_a_plan(self):
         (self.folder / "plan.json").write_text("[]", "utf-8")
