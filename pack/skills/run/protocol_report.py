@@ -93,10 +93,20 @@ def rows(protocol: dict, effects: dict) -> list[dict]:
         # Like with like only (review 2, S8): an odds ratio or a d is never read by sign against a difference.
         comparable = hmetric is not None and hmetric == block.get("metric") and hmetric not in UNSIGNED
         same = None if h is None or a is None or not directional or not comparable or h == 0 else (a > 0) == (h > 0) and a != 0
-        why = None if same is not None else ("different metric" if h is not None and a is not None and not comparable else None)
+        # Why a comparison was skipped, only as established here (never guessed): the words follow these codes.
+        skip = None if same is not None else (
+            "no_human" if h is None else "no_ai" if a is None
+            else "metric_differs" if hmetric is not None and block.get("metric") and hmetric != block.get("metric")
+            else "metric_unknown" if hmetric is None
+            else "no_direction_claimed" if e.get("direction_claimed") is False
+            else "unsigned" if hmetric in UNSIGNED or block.get("metric") in UNSIGNED
+            else "flagged" if e.get("suspect") or e.get("direction_unresolved")
+            else "zero_human" if h == 0 else "other")
+        # An unsigned metric is not "different": it has no direction (its own finding, its own words).
+        why = "different metric" if skip in ("metric_differs", "metric_unknown") else None
         out.append({"effect": e.get("id"), "metric": block.get("metric") or (e.get("compute") or {}).get("op"),
                     "human_metric": hmetric, "human": h, "human_from": hwhy, "ai": a, "ai_from": awhy,
-                    "same_direction": same, "not_compared": why,
+                    "same_direction": same, "not_compared": why, "skip": skip,
                     "cites": citations((e.get("reported") or {}).get("cite")),
                     "page": None})
     return out
@@ -188,7 +198,12 @@ TEXT = {
         "f_no_human": "{name}: not compared, because the paper prints no comparable number.",
         "f_no_ai": "{name}: not compared, because it could not be computed from the AI participants' answers.",
         "f_metric": "{name}: not compared, because the paper and this run measure it differently.",
-        "f_no_claim": "{name}: not compared, because the paper states no direction for it.",
+        "f_no_claim": "{name}: not compared, because the study does not claim a direction for it.",
+        "f_unsigned": "{name}: not compared in direction, because this measure has no direction.",
+        "f_metric_unknown": "{name}: not compared, because the paper's number does not say what it measures.",
+        "f_flagged": "{name}: not compared, because the paper's direction for it is marked as uncertain in the study.",
+        "f_zero_human": "{name}: not compared in direction, because the paper's difference is zero.",
+        "f_other": "{name}: not compared (see Technical details).",
     },
     "zh": {
         "banner": "AI 参与者的模拟实验——不是真人数据。这是与论文印出数字的比较，不是排行榜。",
@@ -221,7 +236,12 @@ TEXT = {
         "f_no_human": "{name}：未比较，因为论文没有印出可比较的数字。",
         "f_no_ai": "{name}：未比较，因为无法根据 AI 参与者的回答计算。",
         "f_metric": "{name}：未比较，因为论文和本次运行的测量方式不同。",
-        "f_no_claim": "{name}：未比较，因为论文没有说明它的方向。",
+        "f_no_claim": "{name}：未比较，因为研究没有为它声明方向。",
+        "f_unsigned": "{name}：未比较方向，因为这种测量没有方向。",
+        "f_metric_unknown": "{name}：未比较，因为论文的数字没有说明它测量的是什么。",
+        "f_flagged": "{name}：未比较，因为研究中把论文给出的方向标为不确定。",
+        "f_zero_human": "{name}：未比较方向，因为论文中的差值为零。",
+        "f_other": "{name}：未比较（见技术细节）。",
     },
 }
 
@@ -288,10 +308,10 @@ REWARD_NAMES = {
     "en": {"significance_match": "Significance agreement", "direction_match": "Direction agreement",
            "effect_gap": "Size of the difference", "within_human_range": "Within the human range",
            "human_noise_score": "Closeness given human variation", "spread_check": "Spread of answers",
-           "validity": "Valid answers", "loglik": "Fit to individual human answers"},
+           "validity": "Completed, not excluded", "loglik": "Fit to individual human answers"},
     "zh": {"significance_match": "显著性一致", "direction_match": "方向一致", "effect_gap": "差异大小",
            "within_human_range": "在人类范围内", "human_noise_score": "考虑人类波动的接近程度",
-           "spread_check": "回答的离散程度", "validity": "有效回答", "loglik": "与个体人类回答的拟合"},
+           "spread_check": "回答的离散程度", "validity": "完成且未被排除", "loglik": "与个体人类回答的拟合"},
 }
 STATUS = {"en": {"scored": "scored", "not_computable": "not computable", "agent_side_failed": "not computable on the AI side"},
           "zh": {"scored": "已计分", "not_computable": "无法计算", "agent_side_failed": "AI 一侧无法计算"}}
@@ -305,7 +325,7 @@ REWARD_MEANING = {
            "within_human_range": "Whether the AI result lies within the range the paper's numbers allow.",
            "human_noise_score": "How close the AI result is, allowing for the variation among people.",
            "spread_check": "Whether the AI answers vary as much as people's answers did.",
-           "validity": "How many AI answers were valid for the study's questions.",
+           "validity": "The share of AI participants who completed the study and were not excluded by its rules.",
            "loglik": "How well the AI participants predict each person's own answers."},
     "zh": {"significance_match": "论文中有可靠差异的地方，AI 参与者是否也有。",
            "direction_match": "AI 参与者的差异方向是否与论文中的人相同。",
@@ -313,7 +333,7 @@ REWARD_MEANING = {
            "within_human_range": "AI 的结果是否落在论文数字允许的范围内。",
            "human_noise_score": "考虑到人与人之间的波动，AI 的结果有多接近。",
            "spread_check": "AI 回答的离散程度是否与人的回答相当。",
-           "validity": "AI 的回答中有多少对研究的问题是有效的。",
+           "validity": "完成研究且未被研究规则排除的 AI 参与者所占的比例。",
            "loglik": "AI 参与者能多好地预测每个人自己的回答。"},
 }
 
@@ -321,8 +341,8 @@ REWARD_MEANING = {
 # "Engine codes"). The words say why, never more than the engine said.
 PLAIN_REASONS = [
     ("needs individual human data", {
-        "en": "The paper reports only group results, not each person's answers, so this score cannot be computed.",
-        "zh": "论文只报告了群体结果，没有每个人的回答，所以无法计算这一项。"}),
+        "en": "Each person's answers from the original study are not available here, so this score cannot be computed.",
+        "zh": "这里没有原研究中每个人的回答，所以无法计算这一项。"}),
     ("no printed human sd", {
         "en": "The paper does not print how much people's answers varied (the SD).",
         "zh": "论文没有印出人的回答的离散程度（标准差）。"}),
@@ -411,13 +431,12 @@ def scores_card(run: dict, rewards: dict | None, partial: bool = False, lang: st
         if r.get("value") is None:
             missing.append(f'<li><b>{_esc(name)}</b> — {_esc(" ".join(plain) or plain_reason(str(r.get("status") or ""), L))}</li>')
             continue
-        total = (scored or 0) + nc
-        items = C["computed"].format(a=scored if scored is not None else "—", n=total if scored is not None else "—")
+        items = C["computed"].format(a=scored, n=scored + nc) + "." if isinstance(scored, int) else ""
         note = (" " + " ".join(plain)) if nc and plain else ""
         shown_verdict = verdict if strict or partial else ""
         trs.append(f'<tr><td><b>{_esc(name)}</b><br><span class="hs-sub">{_esc(meaning)}</span></td>'
                    f'<td>{_num(r.get("value"))}{"<br><span class=hs-sub>" + _esc(shown_verdict) + "</span>" if shown_verdict else ""}</td>'
-                   f'<td><span class="hs-sub">{_esc(items + "." + note)}</span></td></tr>')
+                   f'<td><span class="hs-sub">{_esc((items + note).strip())}</span></td></tr>')
     text = ev.get("text_report")
     pre = (f'<details><summary class="hs-sub" data-hs-control="reward-details" data-hs-action="toggle" data-hs-kind="boolean">{X["text"]}</summary><pre>{_esc(chr(10).join(map(str, text)))}</pre></details>'
            if isinstance(text, list) and text and strict else "")   # its lines carry passed=…: only on a strict official run
@@ -478,15 +497,10 @@ def page(protocol: dict, run: dict, table: list[dict], rewards: dict | None, par
             key = "f_same"
         elif r["same_direction"] is False:
             key = "f_nodiff" if r["ai"] == 0 else "f_opposite"
-        elif r["human"] is None:
-            key = "f_no_human"
-        elif r["ai"] is None:
-            key = "f_no_ai"
-        elif r["not_compared"]:
-            key = "f_metric"
         else:
-            key = "f_no_claim"
-        findings.append("<li>" + html.escape(T[key].format(name=name, why=_plain_from(r["ai_from"], T))) + "</li>")
+            key = {"no_human": "f_no_human", "no_ai": "f_no_ai", "metric_differs": "f_metric", "metric_unknown": "f_metric_unknown", "no_direction_claimed": "f_no_claim",
+                   "unsigned": "f_unsigned", "flagged": "f_flagged", "zero_human": "f_zero_human"}.get(r.get("skip") or "", "f_other")
+        findings.append("<li>" + html.escape(T[key].format(name=name)) + "</li>")
     finding_block = (f'<div class="hs-card"><h2 class="hs-h2">{html.escape(T["findings"])}</h2><ul>' + "".join(findings) + "</ul></div>") if findings else ""
     rew = scores_card(run, rewards, partial, L)
     p = run.get("participants") or {}

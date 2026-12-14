@@ -502,7 +502,7 @@ test('review 2 S10: run outputs carry no key-like strings; a planted key in the 
   }
 })
 
-test('review 2 S8: the direction is compared for like metrics only; otherwise "not compared (different metric)"', { skip: !python311 }, async () => {
+test('review 2 S8: the direction is compared for like metrics only; otherwise "not compared (different metric)"; an unsigned metric is not called different (0.8.12)', { skip: !python311 }, async () => {
   const proj = await protocolProject()
   const r = spawnSync(python311, ['-B', '-c', `import sys, json; sys.path.insert(0, '.opencode/skills/run'); import protocol_report as P
 e = {"id": "e", "contrast": {"treatment": "t", "reference": "r"}}
@@ -520,7 +520,7 @@ print(json.dumps(out))`], { cwd: proj, encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   assert.deepEqual(JSON.parse(r.stdout), {
     cells: [false, null, 'risk_difference'], odds_ratio: [null, 'different metric', 'odds_ratio'],
-    no_metric: [null, 'different metric', null], estimate: [false, null, 'risk_difference'], unsigned: [null, 'different metric', 'cramers_v'],
+    no_metric: [null, 'different metric', null], estimate: [false, null, 'risk_difference'], unsigned: [null, null, 'cramers_v'],
   })
 })
 

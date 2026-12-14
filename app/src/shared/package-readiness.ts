@@ -62,7 +62,7 @@ export interface PackageReadiness {
    *  bundled engine's checks, its runnable arms (the conditions of a protocol run) and the measured model
    *  budget a run is sized with (shared/run-limits protocolRunLimits). It never makes the
    *  package ready; `ready` above is the package route alone. */
-  protocol?: { ready: boolean; problems: PackageProblem[]; arms?: string[]; armList?: ProtocolArm[]; budget?: ProtocolBudget }
+  protocol?: { ready: boolean; problems: PackageProblem[]; arms?: string[]; armList?: ProtocolArm[]; /** Arms past armList's bound. */ armMore?: number; budget?: ProtocolBudget }
   ready: boolean
   /** The package checked (the ready one, else the most complete one). */
   slug: string | null
