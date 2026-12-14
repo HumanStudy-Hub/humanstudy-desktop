@@ -285,6 +285,8 @@ assert.deepEqual(Object.keys(content.provider.humanstudy.models), ['mistralai/mi
 // Researchers do not choose models: only the hosted provider, only models that can read page images.
 assert.deepEqual(content.enabled_providers, ['humanstudy'])
 assert.deepEqual(content.provider.humanstudy.whitelist, ['mistralai/mistral-large','anthropic/claude-sonnet-5.5'])
+// Image input is declared inline too: the relay path runs without the fork's baked model definitions.
+for (const m of Object.values(content.provider.humanstudy.models)) assert.deepEqual(m.modalities, { input: ['text', 'image'], output: ['text'] })
 await k2.dispose()
 // A text-only model saved by an older version never becomes the assistant's model.
 const k3 = new oc.OpencodeKernel({ binary: '/bin/true', provider: 'humanstudy', model: 'deepseek/deepseek-v4.1-flash' })

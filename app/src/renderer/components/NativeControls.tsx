@@ -4,7 +4,8 @@ import type { NativeCatalog, NativeRequest } from '../../shared/native'
 import { parseSlash, UI_COMMANDS, type UiCommand } from '../native-commands'
 import { copyText } from './Markdown'
 import { NativePanel, type NativeView } from './NativePanel'
-export function useNativeControls(session: Session, onSettings: () => void) {
+import { t } from '../i18n'
+export function useNativeControls(session: Session, onSettings: () => void, devModels = false) {
   const current = useRef(session)
   current.current = session
   const [catalog, setCatalog] = useState<NativeCatalog | null>(null),
@@ -91,6 +92,7 @@ export function useNativeControls(session: Session, onSettings: () => void) {
         reload()
         return true
       }
+      if ((name === 'models' || name === 'variant') && !devModels) throw Error(t('chat.model_fixed'))
       if (name === 'models' && args) {
         const split = args.indexOf('/')
         if (split < 1) throw Error('Use /models provider/model.')

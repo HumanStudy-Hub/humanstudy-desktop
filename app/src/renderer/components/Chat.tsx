@@ -80,7 +80,7 @@ const MENTION = /(^|\s)@([^\s@]*)$/
 
 export function Chat({ ref, session, selected, onClearSelection, account, onSettings, agreement, onReview, projectDir, tree, model, busyEnter, onModel, kernel, onOpenStudy, onOpenFile, devModels }: Props) {
   const [draft, setDraft] = useState('')
-  const native = useNativeControls(session,()=>onSettings('general'))
+  const native = useNativeControls(session,()=>onSettings('general'),devModels)
   const [commandPick,setCommandPick] = useState(0)
   const slash = /^\/[^\s]*$/.test(draft) ? draft.slice(1).toLowerCase() : null
   const commands = slash===null ? [] : native.items.filter(c=>(c.name+' '+c.label+' '+c.description).toLowerCase().includes(slash))

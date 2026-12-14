@@ -259,20 +259,53 @@ RENDER_DIR = os.path.join(".humanstudy", "tmp", "pages")
 
 
 def _page_list(spec: str) -> list[int]:
-    pages: list[int] = []
+    """Page numbers such as "8,19-22"; refuses more than RENDER_MAX pages while parsing."""
+    pages: set[int] = set()
     for part in spec.split(","):
         part = part.strip()
         if not part:
             continue
-        a, _, b = part.partition("-")
-        try:
-            lo, hi = int(a), int(b or a)
-        except ValueError:
-            raise ToolError(f"Error: --pages takes page numbers such as 8,19-22, not '{spec}'") from None
+        a, dash, b = part.partition("-")
+        if not a.strip().isdigit() or (dash and not b.strip().isdigit()):
+            raise ToolError(f"Error: --pages takes page numbers such as 8,19-22, not '{spec}'")
+        lo, hi = int(a), int(b) if dash else int(a)
         if lo < 1 or hi < lo:
             raise ToolError(f"Error: bad page range '{part}'")
-        pages.extend(range(lo, hi + 1))
-    return sorted(set(pages))
+        if hi - lo + 1 > RENDER_MAX or len(pages | set(range(lo, hi + 1))) > RENDER_MAX:
+            raise ToolError(f"Error: render at most {RENDER_MAX} pages per call and read them before rendering more "
+                            "(the model accepts only a few pictures at a time)")
+        pages.update(range(lo, hi + 1))
+    if not pages:
+        raise ToolError(f"Error: --pages takes page numbers such as 8,19-22, not '{spec}'")
+    return sorted(pages)
+
+
+RENDER_MAX_BYTES = 700_000  # the hosted gateway refuses a picture over 1,000,000 base64 bytes
+
+
+def _save_page(page, target: str, dpi: int) -> None:
+    """Render one page small enough for the gateway, written atomically (never through an existing link)."""
+    import tempfile
+
+    scale = dpi / 72
+    while True:
+        image = page.render(scale=scale).to_pil()
+        fd, tmp = tempfile.mkstemp(suffix=".png", dir=os.path.dirname(target) or ".")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                image.save(f, format="PNG", optimize=True)
+            if os.path.getsize(tmp) <= RENDER_MAX_BYTES or scale <= 1.0:
+                if os.path.getsize(tmp) > RENDER_MAX_BYTES:  # a dense scanned page even at 72 dpi: greyscale
+                    with open(tmp, "wb") as f:
+                        image.convert("L").save(f, format="PNG", optimize=True)
+                os.replace(tmp, target)
+                return
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+        os.unlink(tmp)
+        scale = max(1.0, scale * 0.8)
 
 
 def render(rest: list[str]) -> int:
@@ -311,9 +344,6 @@ def render(rest: list[str]) -> int:
     if target_dir != here and not target_dir.startswith(here + os.sep):
         raise ToolError("Error: --out must be a folder inside the project")
     pages = _page_list(spec)
-    if len(pages) > RENDER_MAX:
-        raise ToolError(f"Error: {len(pages)} pages asked; render at most {RENDER_MAX} per call and read them "
-                        "before rendering more (the model accepts only a few pictures at a time)")
     import pypdfium2 as pdfium
 
     os.makedirs(out, exist_ok=True)
@@ -326,7 +356,10 @@ def render(rest: list[str]) -> int:
             raise ToolError(f"Error: {path} has {n} pages; no page {', '.join(map(str, missing))}")
         for p in pages:
             target = os.path.join(out, f"{stem}-page-{p:03d}.png")
-            doc[p - 1].render(scale=dpi / 72).to_pil().save(target)
+            _save_page(doc[p - 1], target, dpi)
+            if os.path.getsize(target) > RENDER_MAX_BYTES:
+                sys.stderr.write(f"hs-pdf: page {p} is still large ({os.path.getsize(target)} bytes); "
+                                 "the model may refuse it. Read its text with hs-pdf pages instead.\n")
             _write(f"page {p}: {target}\n", "-")
     finally:
         doc.close()
