@@ -193,7 +193,9 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   const attach = async (list: File[], action?: ActionRef): Promise<boolean> => {
     if (!list.length) return false
     setAttachError('')
-    setImporting(list.map((f) => f.name))
+    // Each batch adds and removes only its own entries, so a second import keeps Send closed until it is done too.
+    const batch = list.map((f) => f.name + '\u0000' + crypto.randomUUID())
+    setImporting((now) => [...now, ...batch])
     try {
       const paths = list.map((f) => window.humanstudy.files.pathOf(f)).filter(Boolean)
       const copies = await window.humanstudy.project.importFiles(projectDir, paths, action ?? claimAction('source.import', false, 'pointer'))
@@ -211,7 +213,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
       setAttachError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : t('chat.attach_failed'))
       return false
     } finally {
-      setImporting([])
+      setImporting((now) => now.filter((entry) => !batch.includes(entry)))
     }
   }
 
@@ -355,7 +357,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
           <div className="chips attachments">
             {importing.map((name, i) => (
               <span key={'importing:' + name + i} className="chip file busy" aria-busy="true" title={t('chat.attach_preparing')}>
-                {t('chat.attach_preparing_named', { name })}
+                {t('chat.attach_preparing_named', { name: name.split('\u0000')[0] })}
               </span>
             ))}
             {attached.map((a, i) => (
@@ -529,7 +531,7 @@ const BuildReply = memo(function BuildReply({message:m,live,lastOfTurn,files,pro
   const steps=m.parts.filter(p=>!needsYou.includes(p)&&p!==report)
   if(!needsYou.length&&!report&&(live||!steps.length))return null
   return <div className="msg assistant build-reply">
-    {needsYou.map((p,i)=>p.kind==='tool'?<ToolGroup key={i} parts={[p]} live={false} onOpenStudy={onOpenStudy} projectDir={projectDir} home={home}/>:<PartView key={i} part={p} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
+    {needsYou.map((p,i)=>p.kind==='tool'?<div key={i}><div className="part error">{t('build.chat_step_failed',{step:p.detail||p.tool})}</div><ToolGroup parts={[p]} live={false} onOpenStudy={onOpenStudy} projectDir={projectDir} home={home}/></div>:<PartView key={i} part={p} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
     {report&&<div className="part text md-part"><Markdown text={report.text}/></div>}
     {!live&&steps.length>0&&<details className="build-steps-log"><summary className="muted small">{t('build.chat_steps')}</summary>
       {groupParts(steps).map((g,i)=>g.tools?<div key={i}><ToolGroup parts={g.tools} live={false} onOpenStudy={onOpenStudy} projectDir={projectDir} home={home}/><WrittenCards parts={g.tools} files={files} projectDir={projectDir} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile}/></div>:<PartView key={i} part={g.part!} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}

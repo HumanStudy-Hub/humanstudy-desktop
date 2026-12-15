@@ -91,6 +91,8 @@ function pickMany(accept: string, max: number, maxBytes: number): Promise<string
       const files = [...(input.files ?? [])]
       // Refuse before uploading anything, rather than silently dropping a file.
       if (files.length > max) { done = true; input.remove(); return reject(new Error(`Choose at most ${max} files: the paper and up to ${max - 1} supplements.`)) }
+      const big = files.find((f) => f.size > UPLOAD_LIMIT)
+      if (big) { done = true; input.remove(); return reject(new Error(`${big.name} is larger than 200 MB, the most the online workspace accepts.`)) }
       if (files.reduce((n, f) => n + f.size, 0) > maxBytes) { done = true; input.remove(); return reject(new Error(`These files together are larger than ${maxBytes >> 20} MB, more than a project can hold. Choose fewer files.`)) }
       finish(files.map(upload))
     })

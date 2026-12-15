@@ -20,7 +20,7 @@ import {
   isAllowedExternal,
   setCommunityCacheDir,
 } from './community'
-import { createProject, isInside, isProject, isWithin, listProjects, MAX_PAPER_MATERIALS, renameProject, trashProject } from './projects'
+import { createProject, isInside, isProject, isWithin, listProjects, MAX_PAPER_MATERIALS, portableName, renameProject, trashProject } from './projects'
 import { exportStudy, importStudy, includesChat, PACKAGE_SUFFIX, packageName, previewExport, sweepImports, TransferError } from './study-transfer'
 import { createProjectSync, sweepSyncTemps, type PendingDelete, type SyncEngine } from './project-sync'
 import { createCloud } from './project-sync-cloud'
@@ -754,11 +754,10 @@ app.whenReady().then(() => {
       } else {
         await assertProjectWritePath(root, join(root, folder))
         await mkdir(join(root, folder), { recursive: true })
-        const ext = extname(name)
-        const stem = name.slice(0, name.length - ext.length)
+        // A name the study/cloud transfer keeps, unique ignoring case among the files already there.
+        const taken = new Set((await readdir(join(root, folder)).catch(() => [] as string[])).map(n => n.toLowerCase()))
+        name = portableName(name, folder.split(sep).join('/'), taken)
         target = join(root, folder, name)
-        for (let n = 2; existsSync(target); n++) target = join(root, folder, `${stem} ${n}${ext}`)
-        name = basename(target)
       }
       await assertProjectWritePath(root, target)
       telemetry.noteImport(root, relative(root, target), ref)

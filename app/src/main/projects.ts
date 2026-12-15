@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pendingPaperBuild } from './paper-build'
+import { checkPath, classify } from './study-transfer'
 import { installPack } from './pack'
 import { installSampleAssets, SAMPLE_TITLE } from './sample-project'
 import { ensureProjectsRoot, getSettings } from './settings'
@@ -113,13 +114,25 @@ export const MAX_PAPER_MATERIALS = 20
 /** Together with the paper; a project (study file, cloud copy) holds at most 500 MB. */
 const MAX_IMPORT_BYTES = 400 << 20
 
-/** A file name every platform and the study/cloud transfer accept (study-transfer.ts checkPath). */
-export function portableName(name: string): string {
-  const ext = extname(name).replace(/[^A-Za-z0-9.]/g, '').slice(0, 12)
-  let stem = name.slice(0, name.length - extname(name).length).normalize('NFC')
-    .replace(/[\u0000-\u001f\u007f\\/<>:"|?*]/g, '_').replace(/[. ]+$/, '').trim().slice(0, 120)
-  if (!stem || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(stem)) stem = `file${stem ? '_' + stem : ''}`
-  return stem + ext
+/** A name for a file copied into `folder` that every platform and the study/cloud transfer accept
+ *  (study-transfer.ts checkPath/classify) and that is unique ignoring case among `taken` (lower-cased names). */
+export function portableName(name: string, folder: string, taken: ReadonlySet<string>): string {
+  const rawExt = extname(name)
+  const ext = /^\.[A-Za-z0-9]{1,12}$/.test(rawExt) ? rawExt.toLowerCase() : ''
+  const stem = name.slice(0, name.length - rawExt.length).normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f\\/<>:"|?*]/g, '_').replace(/^[. ]+|[. ]+$/g, '').trim().slice(0, 120)
+  const accepted = (candidate: string) => {
+    if (taken.has(candidate.toLowerCase())) return false
+    try { checkPath(`${folder}/${candidate}`); return classify(`${folder}/${candidate}`) !== 'never' } catch { return false }
+  }
+  for (const base of [stem, `supplement ${stem}`.trim(), 'supplement']) {
+    if (!base) continue
+    for (let n = 1; n < 1000; n++) {
+      const candidate = `${base}${n > 1 ? ` ${n}` : ''}${ext}`
+      if (accepted(candidate)) return candidate
+    }
+  }
+  throw new Error(`Could not find a portable name for ${name}.`)
 }
 
 export async function createProject(input: { name: string; pdfPath?: string; materials?: string[]; sample?: boolean }): Promise<string> {
@@ -162,10 +175,8 @@ export async function createProject(input: { name: string; pdfPath?: string; mat
   if (extras.length) await mkdir(join(dir, 'sources'), { recursive: true })
   const taken = new Set<string>()
   for (const m of extras) {
-    const clean = portableName(basename(m)), ext = extname(clean), stem = clean.slice(0, clean.length - ext.length)
-    let name = clean
-    // Unique ignoring case: Data.csv and data.csv would be one file on macOS and Windows.
-    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${stem} ${n}${ext}`
+    // Unique ignoring case (Data.csv and data.csv are one file on macOS and Windows), and a name the transfer keeps.
+    const name = portableName(basename(m), 'sources', taken)
     taken.add(name.toLowerCase())
     await copyFile(m, join(dir, 'sources', name), 1)
     imported.push(`sources/${name}`)

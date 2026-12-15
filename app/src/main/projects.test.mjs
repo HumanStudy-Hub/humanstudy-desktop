@@ -83,3 +83,12 @@ test('a paper imported with its supplements: the paper becomes paper.pdf, the ot
  await assert.rejects(createProject({name:'No paper',materials:[join(pick,'appendix.pdf')]}),/paper/)
  await assert.rejects(createProject({name:'Too many',pdfPath:join(pick,'main.pdf'),materials:Array.from({length:21},()=>join(pick,'appendix.pdf'))}),/at most/)
 })
+test('supplement names are ones the study/cloud transfer keeps, unique ignoring case',async()=>{
+ const {portableName}=await import(pathToFileURL(join(temp,'projects.mjs')))
+ const taken=new Set(['data.csv'])
+ assert.equal(portableName('Data.csv','sources',taken),'Data 2.csv')
+ for(const raw of ['aux.instrument.pdf','appendix.','.appendix.pdf','results: round 1.csv','con.txt',' . ']){
+  const name=portableName(raw,'sources',new Set())
+  assert.ok(name&&!name.startsWith('.')&&!/[.: ]$/.test(name)&&!/^(con|aux)(\.|$)/i.test(name),`${raw} -> ${name}`)
+ }
+})
