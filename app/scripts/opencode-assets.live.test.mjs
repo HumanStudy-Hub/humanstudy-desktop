@@ -80,7 +80,7 @@ test('SIGTERM during startup stops the owned worker before a session is ready',
   const python=join(runtime,'python')
   const prepared=spawnSync(python,[join(repo,'scripts/prepare_conversion.py'),'--engine','opencode','--project',project,'--paper',join(repo,'app/resources/sample/KNOBE.pdf')],{encoding:'utf8'})
   assert.equal(prepared.status,0,prepared.stderr)
-  writeFileSync(fake,`#!${process.execPath}\nif(process.argv.includes('--version')){console.log('opencode-humanstudy 1.19.0');process.exit(0)};require('node:fs').writeFileSync(${JSON.stringify(pidPath)},String(process.pid));setInterval(()=>{},1000)\n`)
+  writeFileSync(fake,`#!${process.execPath}\nif(process.argv.includes('--version')){console.log('opencode-humanstudy 1.19.6');process.exit(0)};require('node:fs').writeFileSync(${JSON.stringify(pidPath)},String(process.pid));setInterval(()=>{},1000)\n`)
   chmodSync(fake,0o755)
   let child,pid
   try{
