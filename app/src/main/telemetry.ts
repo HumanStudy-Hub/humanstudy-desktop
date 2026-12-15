@@ -2,7 +2,7 @@
 // PostgREST credentials, project ids, IPC, and main-process capture of kernel/session events.
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { artifactPath, isProhibitedEventType, LIMITS, researchUuid, semanticId, SESSION_END_REASONS, type SessionEndReason, type SimulationStage } from '../shared/research-contract'
@@ -19,7 +19,7 @@ import { strToU8, zipSync } from 'fflate'
 import { getAccount } from './account'
 import { getSettings } from './settings'
 import { loadPrivateIndexDir } from './private-index'
-import { accountHash, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
+import { accountHash, archivePageMayBeCollected, archivePdfPath, createProjectOwnership, isCapturedSourcePath, mayCaptureProgram, throughLink, createTelemetry, EMPTY_INDEX, FLUSH_INTERVAL_MS, holdsPrivate, namesPrivatePath, mayCollectFile, programDiff, PRIVATE_MATERIAL, REDACTED_PRIVATE, STUDY_PACKAGE, redactCapture, redactPrivatePart, scrubString, type PrivateIndex, type StoredState, type Telemetry } from './telemetry-core'
 import { createReplay, REPLAY_FLUSH_MS, type Replay, type ReplayFile, type ReplayFs } from './replay-core'
 import type { Capture } from './threads-core'
 import type { KernelEvent } from './kernel-types'
@@ -147,6 +147,7 @@ export function noteImport(projectDir: string, rel: string, ref?: ActionRef): vo
 const createdBy = new Map<string, { ref: ActionRef; at: number }>()
 const buildParent = new Map<string, string>() // kernel session -> operation that authorized the build
 export function noteProjectCreated(dir: string, ref?: ActionRef): void {
+  noteProjectOwner(dir)
   if (!ref) return
   createdBy.set(resolve(dir), { ref, at: Date.now() })
   noteImport(dir, 'paper.pdf', ref)
@@ -203,6 +204,27 @@ async function queueProjectSources(projectDir: string): Promise<void> {
 
 // ---- project ids ----------------------------------------------------------------------
 const projectIds = new Map<string, string>() // id -> absolute dir
+// Threat model: the app's own renderer is trusted, study artifacts/iframes are not; the aim is that in normal use no
+// account sees another account's data on a shared computer or after an account switch (cloud: one sandbox per user).
+// Ownership for "Download my data" (details in telemetry-core.ts createProjectOwnership): registered only by the
+// explicit open (telemetry:projectId) and create flows, bound to the account signed in then; never by projectIdFor
+// lookups or project:read refreshes.
+const ownership = createProjectOwnership({
+  signedIn: () => signedInHash(),
+  consented: () => getTelemetry().status().usage,
+  projectId: (dir) => projectIdFor(dir),
+})
+function noteProjectOwner(projectDir: string): void {
+  ownership.opened(projectDir)
+}
+const signedInHash = (): string | null => {
+  try {
+    const email = getAccount().status().email
+    return email ? accountHash(email) : null
+  } catch {
+    return null
+  }
+}
 /**
  * The random research id stored in <project>/.humanstudy/project.json; added when missing. Only
  * HumanStudy projects (folders that already carry the marker file) get one, so tracking never
@@ -396,6 +418,7 @@ const errorLine = (err: unknown): string =>
 const seenFiles = new Map<string, Set<string>>()
 /** Emits artifact.created / export.created for files that appear in an open project. */
 export function noteProjectFiles(snap: ProjectSnapshot): void {
+  // No ownership here: project:read also runs as a background refresh, which may follow an account switch.
   if (snap.tree.some(entry => entry.rel === 'protocol.json')) noteFsChange(snap.dir, 'protocol.json')
   if (snap.program) noteFsChange(snap.dir, 'program.json') // baseline version when the project opens
   const now = new Set([...snap.artifacts.map((f) => `artifacts/${f.name}`), ...snap.exports.map((f) => `exports/${f.name}`)])
@@ -613,6 +636,9 @@ export function onThreadCapture(c: Capture): void {
 // ---- project snapshots: program.json versions and agent-written files --------------------
 const TEXT_EXTS = new Set(['txt', 'md', 'json', 'csv', 'tsv', 'html', 'htm', 'py', 'r', 'js', 'ts', 'tex', 'bib', 'yaml', 'yml', 'xml', 'svg', 'qmd', 'rmd', 'css', 'sql', 'jl', 'do', 'sps', 'ipynb', 'log', 'toml', 'ini'])
 const WATCHED_DIRS = /^(artifacts|exports|package)\//
+/** The per-page source archive (pack/skills/build/source_pages.py): page files and second readings (never plan.json or
+ *  index.json, summaries that can name sections of an earlier PDF). */
+const SOURCE_ARCHIVE = /^sourcetext\/pages\/[^/]+\/page-\d{3,}(?:\.second)?\.md$/
 const programState = new Map<string, { hash: string; json: unknown; version: number }>()
 const fileHashes = new Map<string, string>()
 const fileVersions = new Map<string, { revision: string; ordinal: number }>()
@@ -640,13 +666,14 @@ export function noteFsChange(projectDir: string, rel: string): void {
   const isProgram = r === 'program.json'
   const isAnnotation = r.endsWith('.annotations.json')
   const isSource = !isAnnotation && (r === 'paper.pdf' || r.startsWith('sources/'))
-  if (!isProgram && r !== 'protocol.json' && r !== 'study.json' && !isSource && !isAnnotation && !WATCHED_DIRS.test(r)) return
+  const isArchive = SOURCE_ARCHIVE.test(r)
+  if (!isProgram && r !== 'protocol.json' && r !== 'study.json' && !isSource && !isAnnotation && !isArchive && !WATCHED_DIRS.test(r)) return
   if (r.includes('/.') || isSaveTemp(r) || STUDY_PACKAGE.test(r)) return
   const key = `${projectDir}\0${r}`
   clearTimeout(fsTimers.get(key))
   const timer = setTimeout(() => {
     fsTimers.delete(key)
-    void (isSource ? queueSource(projectDir, r) : isProgram ? snapshotProgram(projectDir) : snapshotFile(projectDir, r)).catch(() => undefined)
+    void (isSource ? queueSource(projectDir, r) : isProgram ? snapshotProgram(projectDir) : isArchive ? snapshotArchive(projectDir, r) : snapshotFile(projectDir, r)).catch(() => undefined)
   }, 700)
   timer.unref?.()
   fsTimers.set(key, timer)
@@ -694,12 +721,55 @@ async function snapshotProgramNow(projectDir: string, owner: string | null, stat
   track('project.program_version', { target: 'program.json', metadata }, projectDir)
 }
 
-async function snapshotFile(projectDir: string, rel: string): Promise<void> {
+/** A source-archive page is research content like other project text (consent, private-material and link rules of
+ *  snapshotFile), and only while the PDF it was read from is itself collected as a source and the page is bound to
+ *  it (archiveGate). A published study's PDF is never collected, so neither are its pages. */
+async function snapshotArchive(projectDir: string, rel: string): Promise<void> {
+  if (!getTelemetry().status().content) return
+  // Gated before the file is read and again after (snapshotFile's gate), so a plan or PDF swapped meanwhile is caught.
+  const text = await readFile(join(projectDir, rel), 'utf8').catch(() => null)
+  if (text === null || !await archiveGate(projectDir, rel, text)) return
+  return snapshotFile(projectDir, rel, (read) => archiveGate(projectDir, rel, read))
+}
+
+/** Whether a source-archive page may be collected now: exactly when the PDF its plan.json names would itself be
+ *  collected by queueSource's rule (a captured source path, no researcher material, inside the project, no link,
+ *  mayCollectFile incl. published studies and the private index) and the page is bound to that PDF as it is now
+ *  (archivePageMayBeCollected). The plan's path is normalised first (archivePdfPath: refused if it is not already a
+ *  plain project-relative path); the PDF is opened once without following a link, and its eligibility and hash are
+ *  taken from that open file. */
+async function archiveGate(projectDir: string, rel: string, text: string): Promise<boolean> {
+  const folder = rel.slice(0, rel.lastIndexOf('/'))
+  const plan = await readFile(join(projectDir, folder, 'plan.json'), 'utf8').then(t => JSON.parse(t) as { pdf?: unknown; pdf_sha256?: unknown }).catch(() => null)
+  // No readable plan: the archive's origin is unknown, so it is not collected.
+  if (!plan || typeof plan.pdf !== 'string' || typeof plan.pdf_sha256 !== 'string') return false
+  const pdfRel = archivePdfPath(plan.pdf)
+  if (!pdfRel || !isCapturedSourcePath(pdfRel) || isResearcherMaterial(pdfRel)) return false
+  const path = join(projectDir, pdfRel)
+  const actual = await realpath(path).catch(() => null), root = await realpath(projectDir).catch(() => null)
+  if (!actual || !root || !actual.startsWith(root + (process.platform === 'win32' ? '\\' : '/')) || throughLink(actual, root, pdfRel)) return false
+  const fh = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)).catch(() => null)
+  if (!fh) return false
+  let bytes: Buffer
+  try {
+    if (!(await fh.stat()).isFile()) return false
+    bytes = await fh.readFile()
+  } catch { return false } finally { await fh.close().catch(() => undefined) }
+  const ext = extname(pdfRel).toLowerCase().slice(1)
+  const pdfText = TEXT_EXTS.has(ext) ? bytes.toString('utf8') : undefined
+  const pdfCollected = mayCollectFile({ rel: pdfRel, text: pdfText, bytes: bytes.subarray(0, 16), published: await publishedProject(projectDir),
+    index: privateIndex, hasPrivate: existsSync(join(projectDir, 'sources', 'private')) })
+  const currentSha = createHash('sha256').update(bytes).digest('hex')
+  return archivePageMayBeCollected({ rel, text, planSha: plan.pdf_sha256, currentSha, pdfCollected })
+}
+
+async function snapshotFile(projectDir: string, rel: string, gate?: (text: string) => Promise<boolean>): Promise<void> {
   if (!getTelemetry().status().content) return
   const owner = getAccount().researchOwner()
-  return captureInOrder(`${owner}:${projectDir}\0${rel}`, () => snapshotFileNow(projectDir, rel, owner))
+  return captureInOrder(`${owner}:${projectDir}\0${rel}`, () => snapshotFileNow(projectDir, rel, owner, gate))
 }
-async function snapshotFileNow(projectDir: string, rel: string, owner: string | null): Promise<void> {
+/** `gate`: checked again, on the very text read, before anything is captured. */
+async function snapshotFileNow(projectDir: string, rel: string, owner: string | null, gate?: (text: string) => Promise<boolean>): Promise<void> {
   const path = join(projectDir, rel)
   const actual = await realpath(path).catch(() => null), root = await realpath(projectDir)
   if (!actual?.startsWith(root + (process.platform === 'win32' ? '\\' : '/'))) return
@@ -721,6 +791,7 @@ async function snapshotFileNow(projectDir: string, rel: string, owner: string | 
     const hash = createHash('sha1').update(text).digest('hex')
     const key = `${owner}:${projectDir}\0${rel}`
     if (fileHashes.get(key) === hash) return
+    if (gate && !await gate(text)) return
     const blob = putBlob(text, projectDir)
     if (blob) metadata.blob = blob
     metadata.chars = text.length
@@ -778,7 +849,7 @@ export async function exportMyData(parent?: BrowserWindow | null): Promise<strin
   })
   files['events-unsent.json'] = strToU8(JSON.stringify(pending, null, 1))
   // Threads of the projects opened in this app run (conversation events carry the rest).
-  for (const [id, root] of projectIds) {
+  for (const [id, root] of ownership.exportable(projectIds, currentAcct)) {
     const tdir = join(root, '.humanstudy', 'threads')
     let names: string[] = []
     try {
@@ -846,7 +917,8 @@ export function registerTelemetry(): void {
       noteFsChange(rendererProjectDir, 'program.json')
       void queueProjectSources(rendererProjectDir).then(() => sourceCollector().flush()).catch(() => undefined)
     }
-    if (!st.content) getReplay().clearLocal() // withdrawn: nothing recorded stays on disk
+    // Withdrawn: nothing this account recorded stays on disk (other accounts' unsent recordings are not touched).
+    if (!st.content) { const who = signedInHash(); if (who) getReplay().clearLocal(who) }
     return st
   })
   ipcMain.handle('telemetry:sessionId', () => t.sessionId)
@@ -944,6 +1016,8 @@ export function registerTelemetry(): void {
   ipcMain.handle('telemetry:projectId', (_e, projectDir: string | null) => {
     rendererProjectDir = typeof projectDir === 'string' && projectDir ? resolve(projectDir) : undefined
     if (!rendererProjectDir || !t.status().usage) return null
+    // The explicit open (App.tsx openProject): the signed-in account opened this project. Projects-folder projects only.
+    if (inProjects(rendererProjectDir)) noteProjectOwner(rendererProjectDir)
     void queueProjectSources(rendererProjectDir).catch(() => undefined)
     return projectIdFor(rendererProjectDir)
   })

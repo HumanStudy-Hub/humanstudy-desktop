@@ -72,7 +72,11 @@ export interface StoredState {
   consent?: StoredConsent
   sent: number
   lastSentAt?: string
+  /** Per account (hash): what Settings → Research data shows. `sent`/`lastSentAt` above are this computer's totals. */
+  sentBy?: Record<string, { sent: number; lastSentAt?: string }>
 }
+/** A recent row as stored on this computer, with the account it was recorded for. */
+type StoredRecent = TelemetryRecent & { acct?: string }
 interface QueueEntry {
   acct: string
   row: TelemetryRow
@@ -436,6 +440,85 @@ export const throughLink = (actual: string, root: string, rel: string): boolean 
 export const mayCaptureProgram = (o: { actual: string; root: string; published: boolean; head?: Uint8Array }): boolean =>
   !throughLink(o.actual, o.root, 'program.json') && !(o.published && canCarryRestored('program.json', o.head))
 
+/** Whether a source archive (sourcetext/pages/<source>/) may be collected, given the PDF its plan.json names. The
+ *  caller resolves that PDF first; everything uncertain fails closed (not collected):
+ *  - `rel`: the plan's path, which must be a plain project-relative path (no absolute or drive path, no '..');
+ *  - `resolved`: the PDF's real path relative to the real project folder, or null when it does not resolve inside
+ *    the project, is not a regular file, or is reached through a link;
+ *  - `sources`: sources/SOURCE.json as parsed, undefined when the project has none, 'invalid' when unreadable;
+ *  - `sha256`: the PDF's content hash.
+ *  Never an archive of private material (by either path), a study file, or a file SOURCE.json marks private or
+ *  researcher-supplied (by path or by content hash). */
+/** The project files research capture collects as sources (the same rule as noteFsChange): the paper and anything
+ *  under sources/, never an annotation file. */
+export const isCapturedSourcePath = (rel: string): boolean => {
+  const r = rel.split('\\').join('/')
+  return !r.endsWith('.annotations.json') && (r === 'paper.pdf' || r.startsWith('sources/'))
+}
+
+/** The plan's PDF path as a plain project-relative path, or null: refused when it is absolute (or a drive or UNC
+ *  path), or has an empty ('//'), '.', '..' or hidden ('.'-prefixed) segment: a path equal to its POSIX-normalised
+ *  form, so the path checked is exactly the path read. */
+export function archivePdfPath(p: string): string | null {
+  if (!p || p.includes('\\') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.includes('\0')) return null
+  const parts = p.split('/')
+  if (parts.some((x) => x === '' || x === '.' || x === '..' || x.startsWith('.'))) return null
+  return p
+}
+
+/** A source-archive page (sourcetext/pages/<source>/page-NNN[.second].md) is collected exactly when the PDF it was read
+ *  from is itself collected by research capture (`pdfCollected`: the caller applies the existing source rules, as
+ *  queueSource does) and the page is bound to that very PDF: the PDF's current sha256 is the plan's, and the page
+ *  carries it (archiveFileMatches). Licences are a publishing concern, not research capture's. */
+export function archivePageMayBeCollected(o: { rel: string; text: string; planSha: string; currentSha?: string; pdfCollected: boolean }): boolean {
+  return o.pdfCollected && o.currentSha !== undefined && o.currentSha === o.planSha && archiveFileMatches(o.rel, o.text, o.planSha)
+}
+
+/** Whether one file of a source archive belongs to the plan's PDF (sha256 `planSha`): a page file or second reading
+ *  must carry exactly one `pdf-sha256: <first 12 of planSha>` in its header (a stale page, read from another PDF,
+ *  never does). Anything else fails closed. */
+// source_pages.py parse_page: str.splitlines() line ends, FIELD_RE '^([a-z0-9-]+):\s*(\S.*?)\s*$' (Unicode \s), header
+// = the lines after line 1 up to the first '## ' line; a field given twice, or any other text there, is an error.
+const PY_LINES = /\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]/
+// Python's str.isspace() set (re \s for str patterns): unlike JavaScript's \s it has \x1c-\x1f and \x85, not \ufeff.
+const PY_WS = '\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000'
+const PY_SPACE = `[${PY_WS}]`
+const PY_FIELD = new RegExp(`^([a-z0-9-]+):${PY_SPACE}*([^${PY_WS}].*?)${PY_SPACE}*$`, 'u')
+
+/** A page file's header fields read exactly as source_pages.py reads them, or null when Python would report a header
+ *  error (no title line, a level-1 heading, a field given twice, other text before the first section). */
+export function pageHeaderFields(text: string): Map<string, string> | null {
+  const lines = text.split(PY_LINES)
+  if (!new RegExp(`^#${PY_SPACE}+Page${PY_SPACE}+\\d+${PY_SPACE}*·${PY_SPACE}*[^${PY_WS}]+${PY_SPACE}*$`, 'u').test(lines[0] ?? '')) return null
+  const fields = new Map<string, string>()
+  let header = true
+  let shaTags = 0
+  for (const line of lines.slice(1)) {
+    // The whole file, as Python checks it: one page per file (no second title or level-1 heading anywhere), and
+    // stricter than Python, a pdf-sha256 field line anywhere counts (one in all, in the header).
+    if (new RegExp(`^#${PY_SPACE}`, 'u').test(line)) return null
+    const m = PY_FIELD.exec(line)
+    if (m && m[1] === 'pdf-sha256' && ++shaTags > 1) return null
+    if (line.startsWith('## ')) { header = false; continue }
+    if (!header) continue
+    if (m) {
+      if (fields.has(m[1])) return null
+      fields.set(m[1], m[2])
+    } else if (line.replace(new RegExp(PY_SPACE, 'gu'), '') !== '') return null
+  }
+  return fields
+}
+
+export function archiveFileMatches(rel: string, text: string, planSha: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(planSha)) return false
+  const name = rel.split('/').pop() ?? ''
+  // Only page files and second readings: plan.json and index.json are rebuilt summaries that can name sections and
+  // pages of an earlier PDF, so they are never collected.
+  if (!/^page-\d{3,}(?:\.second)?\.md$/.test(name)) return false
+  const fields = pageHeaderFields(text)
+  return fields !== null && fields.get('pdf-sha256') === planSha.slice(0, 12)
+}
+
 /** Whether research capture may collect a project file. Never: run outputs (artifacts/simulations/, runs/) of a
  *  published study (its AI participants' replies can quote the restored wording); a text file that quotes private
  *  material; and, while any private material is indexed, a file that cannot be read as text (it cannot be checked). */
@@ -587,10 +670,14 @@ export function createTelemetry(deps: TelemetryDeps) {
   st.writeState(state)
   const sessionId = randomUUID()
   let queue: QueueEntry[] = parseQueue(st.readQueue())
-  let recent: TelemetryRecent[] = st.readRecent().slice(-RECENT_CAP).map((r) => (r && r.row && r.status === 'pending' ? { ...r, row: capDuration(r.row) } : r))
+  // Recent rows carry the account they were recorded for; rows from before that (no account) are never shown,
+  // since they may belong to someone else who used this computer.
+  let recent: StoredRecent[] = (st.readRecent() as StoredRecent[]).slice(-RECENT_CAP).map((r) => (r && r.row && r.status === 'pending' ? { ...r, row: capDuration(r.row) } : r))
   let failures = 0
   let nextAttemptAt = 0
   let lastError: string | undefined
+  /** The account the last upload error happened for: another account signed in later never sees it. */
+  let lastErrorAcct: string | null = null
   let inflight: Promise<void> | null = null
   /** Set while consent is being withdrawn, so a running flush stops before its next request. */
   let stopRequested = false
@@ -644,10 +731,10 @@ export function createTelemetry(deps: TelemetryDeps) {
       usage: Boolean(c?.usage),
       content: Boolean(c?.usage && c?.content),
       decidedAt: c?.decidedAt,
-      sent: state.sent,
+      sent: acct ? state.sentBy?.[acct]?.sent ?? 0 : 0,
       pending: acct ? queue.filter((e) => e.acct === acct && !e.refused).length : 0,
-      lastSentAt: state.lastSentAt,
-      lastError: lastError ?? (refusedCount(acct) ? `${refusedCount(acct)} event(s) the server refused are kept on this computer` : undefined),
+      lastSentAt: acct ? state.sentBy?.[acct]?.lastSentAt : undefined,
+      lastError: (acct && lastErrorAcct === acct ? lastError : undefined) ?? (refusedCount(acct) ? `${refusedCount(acct)} event(s) the server refused are kept on this computer` : undefined),
     }
   }
 
@@ -655,7 +742,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     const entry = { acct, row }
     queue.push(entry)
     st.appendQueue(JSON.stringify(entry) + '\n')
-    recent.push({ row, status: 'pending' })
+    recent.push({ row, status: 'pending', acct })
     if (recent.length > RECENT_CAP) recent = recent.slice(-RECENT_CAP)
     saveRecent()
     if (queue.filter((e) => e.acct === acct && !e.refused).length >= FLUSH_AT) void flush()
@@ -686,9 +773,11 @@ export function createTelemetry(deps: TelemetryDeps) {
     recent = recent.map((r) => (ids.has(r.row.id) && r.status === 'pending' ? { ...r, status: mark } : r))
   }
 
-  function fail(message: string): void {
+  /** `acct`: the account the failed operation ran for (captured when it started, not whoever is signed in now). */
+  function fail(message: string, acct: string): void {
     failures++
     lastError = message
+    lastErrorAcct = acct
     nextAttemptAt = now() + Math.min(FLUSH_INTERVAL_MS * 2 ** (failures - 1), MAX_BACKOFF_MS)
   }
 
@@ -701,7 +790,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     try {
       auth = await deps.auth()
     } catch (e) {
-      fail((e as Error).message || 'offline')
+      fail((e as Error).message || 'offline', acct)
       return
     }
     if (!auth) return
@@ -750,7 +839,7 @@ export function createTelemetry(deps: TelemetryDeps) {
           signal: AbortSignal.timeout(20_000),
         })
       } catch (e) {
-        fail((e as Error).message || 'network error')
+        fail((e as Error).message || 'network error', acct)
         break
       }
       if (single) singles--
@@ -762,6 +851,13 @@ export function createTelemetry(deps: TelemetryDeps) {
         removeIds(ids, 'sent')
         state.sent += ids.size
         state.lastSentAt = new Date(now()).toISOString()
+        const by = (state.sentBy ??= {})
+        for (const e of batch) {
+          if (!ids.has(e.row.id)) continue
+          const mine = (by[e.acct] ??= { sent: 0 })
+          mine.sent++
+          mine.lastSentAt = state.lastSentAt
+        }
         failures = 0
         nextAttemptAt = 0
         lastError = undefined
@@ -779,19 +875,19 @@ export function createTelemetry(deps: TelemetryDeps) {
         candidates.push({ e: batch[0], status: res.status })
         skipped.add(batch[0].row.id)
         // a long streak of refusals since the last acceptance looks like a server-side change, not bad rows
-        if (candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`); candidates = []; break }
+        if (candidates.length > MAX_UNPROVEN) { fail(`server returned ${res.status}`, acct); candidates = []; break }
       } else {
-        fail(`server returned ${res.status}`)
+        fail(`server returned ${res.status}`, acct)
         candidates = []
         break
       }
       if (single && singles === 0) {
         // candidates with no acceptance after them stay pending (skipped for the rest of this flush)
-        if (!runAccepted && candidates.length) { fail('server returned 400'); candidates = []; break }
+        if (!runAccepted && candidates.length) { fail('server returned 400', acct); candidates = []; break }
         candidates = []
       }
     }
-    if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`)
+    if (deferred.size) fail(`${deferred.size} old offline event(s) retained locally; the server still rejected their timestamps`, acct)
     saveQueue()
     saveState()
     saveRecent()
@@ -825,7 +921,7 @@ export function createTelemetry(deps: TelemetryDeps) {
     if (prev?.usage && !usage) {
       // Withdrawal: discard what was not sent yet, record the withdrawal, send it, then stop.
       queue = queue.filter((e) => e.acct !== acct)
-      recent = recent.map((r) => (r.status === 'pending' ? { ...r, status: 'dropped' } : r))
+      recent = recent.map((r) => (r.status === 'pending' && r.acct === acct ? { ...r, status: 'dropped' } : r))
       saveQueue()
       const row = build('consent.withdrawn', { metadata: meta }, {}, false)
       if (row) enqueue(acct, row)
@@ -848,8 +944,13 @@ export function createTelemetry(deps: TelemetryDeps) {
   async function deleteMyData(): Promise<TelemetryStatus> {
     const acct = currentAcct()
     if (!acct) throw new Error('Sign in to your HumanStudy Hub account first.')
+    // The account must still be the one that asked after every wait: deleting with another account's credentials
+    // would remove that account's data and clear this one's local history.
+    const same = (): void => { if (currentAcct() !== acct) throw new Error('The signed-in account changed. Nothing was deleted; try again.') }
     if (inflight) await inflight.catch(() => undefined)
+    same()
     const auth = await deps.auth()
+    same()
     if (!auth) throw new Error('Your session has ended. Sign in again.')
     if (!auth.userId) throw new Error('Could not identify your account. Sign in again.')
     const res = await deps.fetch(`${auth.supabaseUrl}/rest/v1/desktop_events?owner_id=eq.${encodeURIComponent(auth.userId)}`, {
@@ -859,9 +960,8 @@ export function createTelemetry(deps: TelemetryDeps) {
     })
     if (!res.ok) throw new Error(`HumanStudy Hub could not delete your data (${res.status}). Try again later.`)
     queue = queue.filter((e) => e.acct !== acct)
-    recent = []
-    state.sent = 0
-    state.lastSentAt = undefined
+    recent = recent.filter((r) => r.acct !== acct)
+    if (state.sentBy) delete state.sentBy[acct]
     saveQueue()
     saveRecent()
     saveState()
@@ -874,7 +974,11 @@ export function createTelemetry(deps: TelemetryDeps) {
     flush,
     setConsent,
     deleteMyData,
-    recent: (): TelemetryRecent[] => recent.slice().reverse(),
+    /** Only the signed-in account's rows, never another account's from this computer. */
+    recent: (): TelemetryRecent[] => {
+      const acct = currentAcct()
+      return acct ? recent.filter((r) => r.acct === acct).reverse().map(({ row, status }) => ({ row, status })) : []
+    },
     /** Timer hook: flushes when the backoff allows. */
     tick: (): Promise<void> => flush(),
     sessionId,
@@ -885,3 +989,37 @@ export function createTelemetry(deps: TelemetryDeps) {
 }
 
 export type Telemetry = ReturnType<typeof createTelemetry>
+
+/**
+ * "Download my data" ownership. Threat model (owner decision, review of #213): the app's own renderer is trusted code;
+ * only study artifacts/iframes are untrusted. The goal is that in normal use no account sees another account's data on
+ * a shared computer or after switching accounts (the cloud app is one sandbox per user). So a project's conversations
+ * go into an account's export only if that account explicitly opened or created the project in this run, bound to the
+ * account signed in at that moment; lookups and background refreshes register nothing.
+ */
+export function createProjectOwnership(deps: {
+  /** Hash of the signed-in account, or null. */
+  signedIn(): string | null
+  /** Research consent (registering may add the research id to the project). */
+  consented(): boolean
+  /** The project's research id (may add it), or null when the folder is not a HumanStudy project. */
+  projectId(dir: string): string | null
+}) {
+  const openers = new Map<string, Set<string>>()
+  return {
+    /** The explicit open or create flow only. */
+    opened(dir: string): void {
+      if (!deps.consented()) return
+      const who = deps.signedIn()
+      const id = who ? deps.projectId(dir) : null
+      if (!who || !id) return
+      const set = openers.get(id) ?? new Set<string>()
+      set.add(who)
+      openers.set(id, set)
+    },
+    /** The [id, dir] pairs whose conversations go into `acct`'s export. */
+    exportable(ids: Map<string, string>, acct: string): [string, string][] {
+      return [...ids].filter(([id]) => openers.get(id)?.has(acct) === true)
+    },
+  }
+}

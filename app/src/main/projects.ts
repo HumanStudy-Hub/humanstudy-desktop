@@ -1,4 +1,5 @@
 import { app, shell } from 'electron'
+import { refuseAppPrivate } from './app-private'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -112,6 +113,8 @@ export async function createProject(input: { name: string; pdfPath?: string; sam
     throw new Error('Cannot create a sample project and import a PDF in the same operation; choose one source paper.')
   }
   const root = ensureProjectsRoot()
+  // Never a file from the app's private stores (another account's research data, keys, settings), before any folder is made.
+  if (input?.pdfPath) refuseAppPrivate(resolve(input.pdfPath))
   let name = (input?.name ?? '').trim()
   const sample = Boolean(input?.sample)
   if (!name && sample) name = SAMPLE_TITLE
@@ -125,7 +128,7 @@ export async function createProject(input: { name: string; pdfPath?: string; sam
   await mkdir(join(dir, 'artifacts'), { recursive: true })
   await mkdir(join(dir, 'exports'), { recursive: true })
   await mkdir(join(dir, '.humanstudy'), { recursive: true })
-  if (input?.pdfPath) await copyFile(resolve(input.pdfPath), join(dir, 'paper.pdf'), 1) // COPYFILE_EXCL
+  if (input?.pdfPath) await copyFile(resolve(input.pdfPath), join(dir, 'paper.pdf'), 1) // COPYFILE_EXCL (checked above)
   if (sample) {
     const sourceDir = app.isPackaged
       ? join(process.resourcesPath, 'sample')

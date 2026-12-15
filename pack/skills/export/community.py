@@ -112,6 +112,9 @@ def community_refuses(rel):
 def private_payload(rel):
     parts = [part.rstrip(" .") for part in unicodedata.normalize("NFKC", rel).lower().split("/")]
     name = Path(parts[-1])
+    # The page archive (build/source_pages.py) is the researcher's reading of the paper: never published, on any route.
+    if parts[:2] == ["sourcetext", "pages"]:
+        return True
     if "simulations" in parts and not (parts[:2] == ["artifacts", "simulations"] and name.name in {"report.md", "summary.md"}):
         return True
     return (any(p in PRIVATE or p.startswith(".env.") for p in parts)

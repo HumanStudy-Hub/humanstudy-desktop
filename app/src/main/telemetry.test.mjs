@@ -28,6 +28,7 @@ const agentMod = await import(pathToFileURL(join(out, 'research-agent.js')).href
 rmSync(out, { recursive: true, force: true })
 const { createReplay, DISK_CAP } = replayMod
 const { programDiff } = core
+const { createProjectOwnership } = core
 const { createTelemetry, sanitizeEvent, CONSENT_VERSION, FLUSH_AT, QUEUE_CAP, MAX_BATCH, FLUSH_INTERVAL_MS, MAX_DURATION_MS } = core
 
 const SB = 'https://sb.test'
@@ -70,8 +71,11 @@ function make({ storage = memoryStorage(), server = stubServer(), email = EMAIL 
     fetch: (...a) => server.fetch(...a),
     storage,
     accountEmail: () => ctx.email,
-    auth: async () =>
-      ctx.email ? { supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID } : null,
+    auth: async () => {
+      // Test hook: another account signs in while credentials are being fetched.
+      if (ctx.switchDuringAuth) ctx.email = ctx.switchDuringAuth
+      return ctx.email ? { supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID } : null
+    },
     appVersion: '0.1.0',
     platform: 'darwin',
     now: () => clock,
@@ -178,6 +182,28 @@ await test('declining sends nothing; consent is per account', async () => {
   assert.equal(t.status().decided, false)
   await t.flush({ force: true })
   assert.equal(server.calls.length, 0)
+})
+
+await test('Settings activity is per account: another account on this computer sees none of it', async () => {
+  const storage = memoryStorage()
+  const { t, ctx } = make({ storage })
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  await t.flush({ force: true })
+  assert.ok(t.status().sent > 0)
+  assert.ok(t.status().lastSentAt)
+  assert.ok(t.recent().length > 0)
+  ctx.email = 'other@example.org'
+  assert.equal(t.status().sent, 0, 'sent count is not another account\'s')
+  assert.equal(t.status().lastSentAt, undefined)
+  assert.deepEqual(t.recent(), [], 'recent events are not another account\'s')
+  // A restart keeps the separation; rows stored before accounts were recorded are never shown.
+  storage.s.recent.push({ row: { id: 'legacy', event_type: 'ui.legacy' }, status: 'sent' })
+  const again = make({ storage, email: 'other@example.org' })
+  assert.deepEqual(again.t.recent(), [])
+  const back = make({ storage, email: EMAIL })
+  assert.ok(back.t.recent().length > 0 && back.t.recent().every((r) => r.row.event_type !== 'ui.legacy' && !('acct' in r)))
+  assert.ok(back.t.status().sent > 0)
 })
 
 await test('consent.granted, conversation gating, batching at FLUSH_AT, exact PostgREST request', async () => {
@@ -395,7 +421,10 @@ function replayServer() {
     srv.calls.push({ url, method: init.method, headers: init.headers, body: init.body })
     if (srv.throw) throw new TypeError('fetch failed')
     if (url.includes('/rest/v1/')) return new Response(null, { status: init.method === 'DELETE' ? 204 : srv.rowStatus })
-    if (url.includes('/object/list/')) return new Response(JSON.stringify([]), { status: 200 })
+    if (url.includes('/object/list/')) {
+      srv.onList?.()
+      return new Response(JSON.stringify(srv.objects ?? []), { status: 200 })
+    }
     return new Response(null, { status: srv.status })
   }
   return srv
@@ -409,7 +438,7 @@ function makeReplay({ allowed = true, capBytes, email = EMAIL, interactionOnly =
     fetch: (...a) => server.fetch(...a),
     auth: async () => ({ supabaseUrl: SB, supabaseKey: 'sb_publishable_test', accessToken: 'user-token', userId: USER_ID }),
     allowed: () => ctx.allowed,
-    acct: () => (email ? 'acct1' : null),
+    acct: () => (ctx.acct !== undefined ? ctx.acct : email ? 'acct1' : null),
     appVersion: '0.2.0',
     interactionOnly,
     now: () => clock,
@@ -450,6 +479,85 @@ await test('replay gating: nothing is stored or queued without usage + content c
   await on.r.flush({ force: true })
   assert.equal(on.disk.files.size, 0)
   assert.equal(on.server.calls.length, 0)
+})
+
+await test('replay: declining, withdrawing or signing out never erases another account\'s unsent recordings', async () => {
+  const { r, disk, ctx } = makeReplay()
+  r.addChunk({ sessionId: SID, startedAt: 1, endedAt: 2, bytes: bytes(10) })
+  const mine = disk.files.size
+  assert.ok(mine > 0)
+  ctx.acct = 'acct2'; ctx.allowed = false   // another account signed in, without consent
+  await r.flush({ force: true })
+  assert.equal(disk.files.size, mine, 'acct1 recordings stay')
+  ctx.acct = null                          // signed out: nothing removed
+  await r.flush({ force: true })
+  assert.equal(disk.files.size, mine)
+  r.clearLocal('acct2')
+  assert.equal(disk.files.size, mine)
+  r.clearLocal('acct1')                    // acct1 withdraws: its recordings go
+  assert.equal(disk.files.size, 0)
+})
+
+await test('deleteMyData refuses when the account changes while it waits; upload errors are per account', async () => {
+  const { t, server, ctx } = make()
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  // Another account signs in while credentials are fetched: nothing is deleted, no DELETE is sent.
+  const before = server.calls.length
+  ctx.switchDuringAuth = 'other@example.org'
+  await assert.rejects(() => t.deleteMyData(), /account changed/)
+  assert.ok(!server.calls.slice(before).some((c) => c.method === 'DELETE'), 'no DELETE was sent')
+  // An upload error recorded for one account is not shown to another.
+  ctx.email = EMAIL
+  ctx.switchDuringAuth = undefined
+  server.status = 500
+  t.track('project.opened')
+  await t.flush({ force: true })
+  assert.ok(t.status().lastError, 'the account that failed sees its error')
+  ctx.email = 'other@example.org'
+  assert.equal(t.status().lastError, undefined, 'another account does not')
+})
+
+await test('replay deleteAll stops before any storage DELETE when the account changes while it lists objects', async () => {
+  const { r, server, ctx } = makeReplay()
+  server.objects = [{ id: 'o1', name: 'chunk.json.gz' }]
+  server.onList = () => { ctx.acct = 'acct2' }
+  await assert.rejects(() => r.deleteAll(), /account changed/)
+  assert.ok(!server.calls.some((c) => c.url.includes('/storage/v1/object/') && !c.url.includes('/list/') && c.method === 'DELETE'), 'no storage DELETE')
+})
+
+await test('upload errors belong to the account the upload ran for, even if another signs in meanwhile', async () => {
+  const { t, server, ctx } = make()
+  await t.setConsent({ usage: true, content: true })
+  t.track('project.opened')
+  server.status = 500
+  const realFetch = server.fetch
+  server.fetch = async (...a) => { ctx.email = 'other@example.org'; return realFetch(...a) } // switch mid-request
+  await t.flush({ force: true })
+  server.fetch = realFetch
+  assert.equal(t.status().lastError, undefined, 'the account signed in now did not fail')
+  ctx.email = EMAIL
+  assert.ok(t.status().lastError, 'the account the upload ran for sees its error')
+})
+
+await test('"Download my data": an account exports only projects it explicitly opened; lookups and refreshes register nothing', async () => {
+  let who = 'A', consented = true
+  const looked = []
+  const ids = new Map([['pa', '/projects/a'], ['pb', '/projects/b']])
+  const own = createProjectOwnership({ signedIn: () => who, consented: () => consented, projectId: (dir) => { looked.push(dir); return dir === '/projects/a' ? 'pa' : 'pb' } })
+  own.opened('/projects/a')                      // A opens project a
+  assert.deepEqual(own.exportable(ids, 'A'), [['pa', '/projects/a']])
+  who = 'B'                                      // switch to B: a background refresh or lookup registers nothing
+  assert.deepEqual(own.exportable(ids, 'B'), [], 'B does not get A\'s project')
+  own.opened('/projects/b')                      // B opens project b
+  assert.deepEqual(own.exportable(ids, 'B'), [['pb', '/projects/b']])
+  assert.deepEqual(own.exportable(ids, 'A'), [['pa', '/projects/a']], 'A still only a')
+  consented = false; who = 'C'
+  own.opened('/projects/a')                      // without research consent nothing registers (no id is written)
+  assert.deepEqual(own.exportable(ids, 'C'), [])
+  who = null; consented = true
+  own.opened('/projects/a')                      // signed out: nothing
+  assert.equal(looked.length, 2, 'the project id is only looked up for a registering open')
 })
 
 await test('replay upload: storage object then row, local file deleted only after both succeed', async () => {
@@ -660,10 +768,15 @@ await test('project files: a published study\'s run outputs are never collected,
   assert.equal(mayCollectFile({ rel: 'artifacts/simulations/x/records.jsonl', text: undefined, published: false, index: EMPTY_INDEX }), true)
   // and the capture paths use it
   const src = readFileSync(join(here, 'telemetry.ts'), 'utf8')
-  for (const fn of ['async function snapshotFileNow', 'async function queueSource']) {
-    const body = src.slice(src.indexOf(fn), src.indexOf('\n}\n', src.indexOf(fn)))
-    assert.match(body, /mayCollectFile\(/, fn)
-  }
+  const body = (fn) => src.slice(src.indexOf(fn), src.indexOf('\n}\n', src.indexOf(fn)))
+  for (const fn of ['async function snapshotFileNow', 'async function queueSource', 'async function archiveGate'])
+    assert.match(body(fn), /mayCollectFile\(/, fn)
+  // queueSource (and the baseline walk) is the source rule as before: no extra path filter, so sources/*.annotations.json
+  // files are still queued by queueProjectSources; the archive's narrower PDF rule lives in archiveGate only
+  assert.doesNotMatch(body('async function queueSource'), /isCapturedSourcePath|archivePdfPath/)
+  assert.match(body('async function queueProjectSources'), /await queueSource\(projectDir, child, 'baseline'\)/)
+  assert.match(body('async function archiveGate'), /archivePdfPath\(/)
+  assert.match(body('async function archiveGate'), /O_NOFOLLOW/)
 })
 
 await test('research-v1 capture: an agent reading a private copy and quoting it reaches capture with neither path nor text (review probe ra.mjs)', async () => {
@@ -1273,4 +1386,60 @@ await test('movement and keystroke streams are rejected while semantic actions r
   await t.setConsent({ usage: true, content: true })
   for (const type of ['mousemove', 'pointermove', 'mouse.move', 'pointer.move', 'input.keystroke', 'mouse.trajectory']) assert.equal(t.track(type), null, type)
   for (const type of ['tab.switch', 'source.select', 'composer.send', 'source.page', 'permission.reply']) assert.ok(t.track(type), type)
+})
+
+await test('an archive page is collected exactly when its PDF is collected as a source and the page is bound to it', () => {
+  const { archivePageMayBeCollected: may, isCapturedSourcePath: src, mayCollectFile, EMPTY_INDEX } = core
+  const sha = 'b'.repeat(64)
+  const page = `# Page 2 · paper\npdf-sha256: ${sha.slice(0, 12)}\nread: image\n\n## Story A [image-read verbatim]\nWording.\n`
+  const rel = 'sourcetext/pages/paper/page-002.md'
+  // the PDF side is the existing source rule: the paper and sources/, never researcher material or a released study's PDF
+  const pdf = (p, published = false) => src(p) && mayCollectFile({ rel: p, bytes: Buffer.from('%PDF-1.4'), published, index: EMPTY_INDEX })
+  assert.equal(pdf('paper.pdf'), true)
+  assert.equal(pdf('sources/supplement.pdf'), true)
+  assert.equal(pdf('elsewhere/paper.pdf'), false, 'not a captured source path')
+  assert.equal(pdf('paper.pdf', true), false, 'a published study')
+  assert.equal(core.PRIVATE_MATERIAL.test('sources/private/paper.pdf'), true, 'researcher material is never a source')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: sha, pdfCollected: pdf('paper.pdf') }), true)
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: sha, pdfCollected: false }), false, 'PDF not collected')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: 'c'.repeat(64), pdfCollected: true }), false, 'the PDF changed since the plan')
+  assert.equal(may({ rel, text: page, planSha: sha, currentSha: undefined, pdfCollected: true }), false, 'PDF unreadable')
+  assert.equal(may({ rel, text: page.replace(sha.slice(0, 12), 'c'.repeat(12)), planSha: sha, currentSha: sha, pdfCollected: true }), false, 'stale page')
+  // the plan's path is checked exactly as read: no '..', hidden, empty or '.' segments, no absolute path
+  const P = core.archivePdfPath
+  assert.equal(P('paper.pdf'), 'paper.pdf')
+  assert.equal(P('sources/supp.pdf'), 'sources/supp.pdf')
+  for (const bad of ['sources/open/../researcher/x.pdf', 'sources/.hidden/x.pdf', './paper.pdf', 'sources//x.pdf', '/abs/x.pdf',
+    'C:/x.pdf', 'sources\\x.pdf', '.paper.pdf', 'sources/./x.pdf', '', 'sources/x.pdf\0'])
+    assert.equal(P(bad), null, bad)
+  assert.equal(may({ rel: 'sourcetext/pages/paper/index.json', text: JSON.stringify({ pdf_sha256: sha }), planSha: sha, currentSha: sha, pdfCollected: true }), false, 'never index.json')
+})
+
+await test('a source-archive file is collected only when it belongs to the plan\'s PDF', () => {
+  const { archiveFileMatches: m } = core
+  const sha = 'b'.repeat(64), other = 'c'.repeat(64)
+  const page = (h) => `# Page 2 · paper\npdf-sha256: ${h}\nread: image\n\n## Story A [image-read verbatim]\nWording.\n`
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)), sha), true)
+  assert.equal(m('sourcetext/pages/paper/page-002.second.md', page(sha.slice(0, 12)), sha), true)
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(other.slice(0, 12)), sha), false, 'stale page of another PDF')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', '# Page 2 · paper\nread: image\n', sha), false, 'no tag')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\npdf-sha256: ${sha.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'two tags')
+  assert.equal(m('sourcetext/pages/paper/plan.json', JSON.stringify({ pdf_sha256: sha }), sha), false, 'plan.json is never collected')
+  assert.equal(m('sourcetext/pages/paper/index.json', JSON.stringify({ pdf_sha256: sha }), sha), false, 'index.json is never collected')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)).split('\n').join('\r\n'), sha), true, 'CRLF page')
+  // read as source_pages.py reads it: an NBSP after the colon still makes a field, so a stale tag plus a valid one is
+  // a field given twice (rejected), and a BOM is not whitespace there
+  const twice = `# Page 2 · paper\npdf-sha256:\u00a0${other.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\nread: image\n\n## S [image-read]\nx\n`
+  assert.equal(m('sourcetext/pages/paper/page-002.md', twice, sha), false, 'NBSP duplicate')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\npdf-sha256: \ufeff${sha.slice(0, 12)}\n`, sha), false, 'BOM')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\nstray words\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'other text in the header')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', `# Page 2 · paper\u2028pdf-sha256: ${other.slice(0, 12)}\npdf-sha256: ${sha.slice(0, 12)}\n`, sha), false, 'U+2028 line end')
+  // the whole file: a second page (another PDF's hash and text) after a section, or a pdf-sha256 line in a section
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `\n# Page 3 · paper\npdf-sha256: ${other.slice(0, 12)}\n\n## T [image-read]\nprivate\n`, sha), false, 'second page')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `pdf-sha256: ${other.slice(0, 12)}\n`, sha), false, 'second tag in a section')
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)) + `#\u00a0Heading\n`, sha), false, 'level-1 heading after NBSP')
+  assert.equal(m('sourcetext/pages/paper/index.json', JSON.stringify({ pdf_sha256: other }), sha), false)
+  assert.equal(m('sourcetext/pages/paper/index.json', '{broken', sha), false)
+  assert.equal(m('sourcetext/pages/paper/notes.md', '', sha), false)
+  assert.equal(m('sourcetext/pages/paper/page-002.md', page(sha.slice(0, 12)), 'short'), false)
 })
