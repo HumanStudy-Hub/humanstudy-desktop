@@ -89,6 +89,9 @@ async function setup(t, { envVisit, grant = true, deadlineAt, library, prepareUs
   const child = fork(runner, [], {
     env: { PATH: process.env.PATH, HOME: dir, HS_USER_DATA: userData, HS_WEB_TOKEN: 'fixture-token',
       HS_WEB_DISCONNECT_GRACE_MS: '160', HUMANSTUDY_KERNEL: 'mock', HUMANSTUDY_SERVER: 'http://127.0.0.1',
+      // Simulations refuse to start without hosted access or the developer key (0.8.11, own keys). This fixture has
+      // no Hub account with an allowance, so it uses the developer path; the model calls stay mocked.
+      HUMANSTUDY_DEV_KEYS: '1', OPENROUTER_API_KEY: 'sk-or-fixture-not-a-key',
       ...(envVisit ? { HS_VISIT_ID: visit } : {}), ...(deadlineAt ? { HS_DEADLINE_AT: new Date(deadlineAt).toISOString() } : {}),
       ...(preRelay ? { TEST_PRE_RELAY: '1' } : {}),
       ...(library ? { TEST_LIBRARY: libraryPath } : {}), TEST_SERVER: server, TEST_REMOTE: remote },
