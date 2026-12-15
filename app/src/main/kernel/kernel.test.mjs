@@ -199,8 +199,11 @@ console.log('createKernel ok')
   const prior = secrets.map(key => process.env[key])
   for (const key of secrets) process.env[key] = 'fake-upstream-sentinel'
   process.env.OPENCODE_ENABLE_PARALLEL = '1'
+  process.env.OPENCODE_WEBSEARCH_PROVIDER = 'parallel'
   const env = kk.kernelEnv('pw')
   delete process.env.OPENCODE_ENABLE_PARALLEL
+  delete process.env.OPENCODE_WEBSEARCH_PROVIDER
+  assert.equal(env.OPENCODE_WEBSEARCH_PROVIDER, 'exa', 'an inherited provider override never wins')
   assert.equal(env.OPENCODE_ENABLE_PARALLEL, undefined, 'Parallel search is never inherited')
   secrets.forEach((key, i) => { assert.equal(env[key], undefined); if (prior[i] === undefined) delete process.env[key]; else process.env[key] = prior[i] })
   assert.equal(env.HUMANSTUDY_RELAY_REQUIRED, '1')

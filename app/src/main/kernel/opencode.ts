@@ -935,6 +935,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       // Web search (the `websearch` tool) through Exa's public endpoint: only the query text leaves the machine.
       // Parallel search is never chosen (it also sends the session id and model name).
       OPENCODE_ENABLE_EXA: '1',
+      OPENCODE_WEBSEARCH_PROVIDER: 'exa', // an inherited override would win over the flag
       OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: '1', // no ~/.claude/CLAUDE.md from the user's own Claude Code
       // The protocol engine never reads its private sidecar (study pins) in anything the agent runs (checks,
       // preview, runs): an empty value means none (pack/runtime/hsenv checks.py).
