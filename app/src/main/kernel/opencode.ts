@@ -6,7 +6,7 @@ import { NATIVE_SESSION_MUTATIONS, NATIVE_TURNS, type NativeRequest, type Native
 import { validateAnswers, type KernelQuestion } from '../../shared/question'
 // opencode kernel: one `opencode serve` process per project directory, driven over HTTP + SSE.
 //
-// API shapes below were checked against the live OpenAPI spec (`GET /doc`) of opencode 1.18.21, re-verified live on 1.19.0
+// API shapes below were checked against the live OpenAPI spec (`GET /doc`) of opencode 1.18.21, re-verified live on 1.19.0 and 1.19.6 (same paths and schemas except ProviderConfig)
 // and against https://opencode.ai/docs/server/ + /docs/config/:
 //   - auth: HTTP basic, user `opencode`, password from OPENCODE_SERVER_PASSWORD   (docs + live)
 //   - GET  /global/health -> {healthy:true, version}                                (live spec)
@@ -932,6 +932,10 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
       OPENCODE_SERVER_PASSWORD: password,
       OPENCODE_CONFIG_CONTENT: this.configContent(transport),
       OPENCODE_DISABLE_AUTOUPDATE: '1',
+      // Web search (the `websearch` tool) through Exa's public endpoint: only the query text leaves the machine.
+      // Parallel search is never chosen (it also sends the session id and model name).
+      OPENCODE_ENABLE_EXA: '1',
+      OPENCODE_WEBSEARCH_PROVIDER: 'exa', // an inherited override would win over the flag
       OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: '1', // no ~/.claude/CLAUDE.md from the user's own Claude Code
       // The protocol engine never reads its private sidecar (study pins) in anything the agent runs (checks,
       // preview, runs): an empty value means none (pack/runtime/hsenv checks.py).
@@ -944,6 +948,7 @@ ${attempt === 2 ? 'The first adjusted attempt was interrupted again but made pro
     env.CDPATH = ''
     delete env.cdpath
     delete env.OPENCODE_CONFIG_DIR
+    for (const name of ['OPENCODE_ENABLE_PARALLEL', 'OPENCODE_EXPERIMENTAL_PARALLEL', 'PARALLEL_API_KEY', 'EXA_API_KEY']) delete env[name]
     if (this.relay) {
       for (const name of Object.keys(env)) {
         if (/KEY|TOKEN|SECRET|CREDENTIAL|BYPASS|PASSWORD/i.test(name) && name !== 'OPENCODE_SERVER_PASSWORD') delete env[name]

@@ -42,8 +42,8 @@ node --test web/web.test.mjs
 ```sh
 # Use the web archive from the approved Desktop release tag.
 web_archive='humanstudy-web-<version>.tgz'
-# Linux x64, baseline x64 and arm64 were verified on hs-v1.19.0-2.
-linux_kernel_tag=hs-v1.19.0-2
+# Linux x64, baseline x64 and arm64 were verified on hs-v1.19.0-2; hs-v1.19.6 adds web search (OPENCODE_ENABLE_EXA).
+linux_kernel_tag=hs-v1.19.6
 vercel sandbox create --name hs-web-img --runtime node24 --vcpus 2 --timeout 30m --non-persistent
 vercel sandbox copy "$web_archive" hs-web-img:/vercel/sandbox/web.tgz
 vercel sandbox exec hs-web-img -- bash -lc 'mkdir -p /vercel/sandbox/hs/app && tar -xzf /vercel/sandbox/web.tgz -C /vercel/sandbox/hs/app && bash /vercel/sandbox/hs/app/setup.sh "$1"' _ "$linux_kernel_tag"

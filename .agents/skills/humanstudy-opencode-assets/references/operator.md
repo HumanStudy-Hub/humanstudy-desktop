@@ -16,8 +16,8 @@ ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --prefix app
 
 Use the HumanStudy OpenCode release matching `KERNEL_TAG`/`KERNEL_VERSION` in
 `app/src/main/opencode-install-core.ts`, not a random system `opencode`. The current
-tag is `hs-v1.19.0`. Download the correct platform archive from the
-[official project release](https://github.com/HumanStudy-Hub/opencode/releases/tag/hs-v1.19.0),
+tag is `hs-v1.19.6`. Download the correct platform archive from the
+[official project release](https://github.com/HumanStudy-Hub/opencode/releases/tag/hs-v1.19.6),
 verify its checksum against that release's `SHA256SUMS.txt`, and extract it. An
 explicit path to an already installed matching binary also works; do not modify
 an installed desktop application or use its live kernel session.

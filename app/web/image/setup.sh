@@ -2,7 +2,7 @@
 # Prepares a Vercel Sandbox as the base image of the web edition (run once, then snapshot):
 #   the web build (out/web, copied to $HS/app), the HumanStudy agent kernel for Linux, and the
 #   research runtime, which the app installs itself on its first start.
-#   usage: setup.sh <kernel-tag>          e.g. setup.sh hs-v1.19.0-2
+#   usage: setup.sh <kernel-tag>          e.g. setup.sh hs-v1.19.6
 set -euo pipefail
 HS=${HS:-/vercel/sandbox/hs}
 TAG=${1:?kernel tag}
