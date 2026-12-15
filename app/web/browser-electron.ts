@@ -66,7 +66,7 @@ const UPLOAD_LIMIT = 200 << 20
 function upload(file: File): string {
   const id = crypto.randomUUID()
   // The staging route refuses names that start with a dot; the project copy gets its portable name later.
-  const name = file.name.replace(/[/\\]/g, '_').replace(/^\.+/, '') || 'file'
+  const name = file.name.replace(/[/\\]/g, '_').replace(/^\./, 'file.') || 'file'
   const path = [config.uploads, id, name].join(config.sep)
   // The server stops reading at 200 MB (server.cjs); say so before sending, instead of a dropped connection.
   const p = (file.size > UPLOAD_LIMIT

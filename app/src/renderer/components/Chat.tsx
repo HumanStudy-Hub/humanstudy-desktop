@@ -101,6 +101,11 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   const [attachError, setAttachError] = useState('')
   // Files being copied in (for a published study the app also prepares the copy before it can be sent)
   const [importing, setImporting] = useState<string[]>([])
+  // An open question's reply that arrived while a command was in the composer.
+  const pendingReply = useRef<string | null>(null)
+  useEffect(() => {
+    if (pendingReply.current && !draft.trim()) { const text = pendingReply.current; pendingReply.current = null; setDraft(text) }
+  }, [draft])
   const [dragging, setDragging] = useState(false)
   const [caret, setCaret] = useState(0)
   const [pick, setPick] = useState(0)
@@ -133,8 +138,14 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     },
     attach(files, text, action) {
       // The draft says the file is attached: it appears only once the import has succeeded.
-      // A command draft (/… or !…) would swallow the reply text: the issue reply replaces it.
-      void attach(files, action ?? claimAction('source.import', false, 'pointer')).then(ok => { if (ok) setDraft(current => current.trim() && !/^[!/]/.test(current.trim()) ? appendChatDraft(current, text) : text) })
+      // A command draft (/… or !…) is kept: the reply text waits until it is sent or cleared.
+      void attach(files, action ?? claimAction('source.import', false, 'pointer')).then(ok => {
+        if (!ok) return
+        setDraft(current => {
+          if (/^[!/]/.test(current.trim())) { pendingReply.current = text; return current }
+          return current.trim() ? appendChatDraft(current, text) : text
+        })
+      })
     },
   }))
 

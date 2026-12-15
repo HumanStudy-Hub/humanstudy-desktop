@@ -43,8 +43,9 @@ export function buildSections(program: HumanProgram | null | undefined, stage: B
   const finished = stage.status === 'complete'
   out.push({ id: 'checking', title: 'Checking the study', done: finished })
   // While it runs, the first section not yet done is the one being worked on; checking waits for its phase.
-  // Only validation is checking; `packaging` is a protocol checkpoint being written, still extraction.
-  const checkingPhase = stage.phase === 'checking'
+  // `packaging` covers both a protocol checkpoint and its validation (paper-build.ts): it counts as checking only once
+  // every extraction section is done; before that it is a checkpoint of the extraction.
+  const checkingPhase = stage.phase === 'checking' || (stage.phase === 'packaging' && out.slice(0, -1).every(s => s.done))
   let current = stage.status !== 'running' ? -1 : checkingPhase ? out.length - 1 : out.findIndex(s => !s.done)
   if (current === out.length - 1 && !checkingPhase) current = -1
   return out.map((s, i) => ({ id: s.id, title: s.title, state: finished || s.done ? 'done' : i === current ? 'current' : 'todo', ...(s.detail ? { detail: s.detail } : {}) }))

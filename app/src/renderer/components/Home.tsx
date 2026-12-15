@@ -206,9 +206,13 @@ export function Home({ ref, onOpen, onSettings, account, onAccount, kernel, onDo
   const startPaperProject = () => {
     if (!paperChoice) return
     const { files, main, action } = paperChoice
-    setPaperChoice(null)
     holdAction() // opening the created project continues this operation
-    void run(async () => onOpen(await window.humanstudy.projects.create({ name: baseName(main), pdfPath: main, materials: files.filter(f => f !== main) }, action)))
+    // The choice stays open until the project exists, so a failed upload or copy can be retried without choosing again.
+    void run(async () => {
+      const dir = await window.humanstudy.projects.create({ name: baseName(main), pdfPath: main, materials: files.filter(f => f !== main) }, action)
+      setPaperChoice(null)
+      onOpen(dir)
+    })
   }
   useImperativeHandle(ref, () => ({ fromPaper: () => void fromPaper() }))
   const createBlank = () => {
@@ -300,9 +304,10 @@ export function Home({ ref, onOpen, onSettings, account, onAccount, kernel, onDo
                 </label>
               ))}
             </fieldset>
+            {error && <p className="home-error" role="alert">{error}</p>}
             <div className="row-end">
-              <button className="ghost" onClick={() => setPaperChoice(null)}>{t('home.paper_choose_cancel')}</button>
-              <button className="primary" autoFocus onClick={startPaperProject}>{t('home.paper_choose_start')}</button>
+              <button className="ghost" onClick={() => { setPaperChoice(null); setError('') }}>{t('home.paper_choose_cancel')}</button>
+              <button className="primary" autoFocus disabled={busy} onClick={startPaperProject}>{t('home.paper_choose_start')}</button>
             </div>
           </div>
         </div>
