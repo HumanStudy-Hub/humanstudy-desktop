@@ -300,7 +300,8 @@ test('run confirmation: Linux/Windows say the study code can read the key; macOS
   assert.match(panel, /const quietMiss = canRun && /)
   assert.equal(EN['sim.sign_in_to_run'], 'Sign in to run a simulation.'); assert.equal(ZH['sim.sign_in_to_run'], '登录后才能运行模拟。')
   const app = readFileSync(join(here, '../renderer/App.tsx'), 'utf8')
-  assert.match(app, /canRun=\{Boolean\(hasAccess\)\}/)
+  // Hosted access runs simulations; an own key does only on the developer path (simulations stay hosted, 0.8.11).
+  assert.match(app, /canRun=\{Boolean\(hasAccess && \(account\?\.modelAccess === 'hosted'/)
   const bench = readFileSync(join(here, '../renderer/components/Workbench.tsx'), 'utf8')
   assert.match(bench, /if \(!canRun\) return/)
   assert.match(panel, /runLimits\(\{ conditions: runConditions, perCondition \}\)/, 'the wording states the limits the relay will enforce')
@@ -330,7 +331,9 @@ const protocolApproval = (bytes = PROTOCOL, plan = { perCondition: 5, tokenBudge
 test('review 1 M2: a passing protocol.json reports beside the package and never makes the package ready', async () => {
   const only = withProtocol(mkdtempSync(join(tmpdir(), 'protocol-only-')))
   const r = await M.projectPackageReadiness(only)
-  assert.deepEqual([r.exists, r.ready, r.protocol], [false, false, { ready: true, problems: [], arms: ['control', 'treatment'], budget: BUDGET }])
+  assert.deepEqual([r.exists, r.ready, r.protocol], [false, false, { ready: true, problems: [], arms: ['control', 'treatment'],
+    armList: [{ id: 'control', label: 'control', runnable: true }, { id: 'treatment', label: 'treatment', runnable: true }],
+    runnableMore: 0, blockedMore: 0, budget: BUDGET }])
   const broken = withProtocol(project({ k: COMMENT_ONLY }))
   const b = await M.projectPackageReadiness(broken, 's1')
   assert.equal(b.ready, false, 'an incomplete package stays not ready whatever protocol.json says')
