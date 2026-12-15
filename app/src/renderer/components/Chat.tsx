@@ -104,6 +104,8 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   // An open question's reply that arrived while a command was in the composer.
   // While an open question's file is imported the composer is read-only, so its reply and file arrive together.
   const [issueImport, setIssueImport] = useState(false)
+  const issueImportRef = useRef(false)
+  issueImportRef.current = issueImport
   const draftRef = useRef('')
   draftRef.current = draft
   const [dragging, setDragging] = useState(false)
@@ -122,6 +124,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
       focus()
     },
     prefill(text, append = false) {
+      if (issueImportRef.current) { setAttachError('A file for a question is still being added; try again when it is done.'); return }
       if (append && /^[!/]/.test(draft.trim())) {
         setAttachError('Finish or clear the current command draft before adding the sample request.')
         focus()
@@ -169,7 +172,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     return()=>cancelAnimationFrame(frame)
   }, [session.messages,session.busy])
   useEffect(()=>{
-    const command=(e:KeyboardEvent)=>{if((e.metaKey||e.ctrlKey)&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();setDraft('/');focus()}}
+    const command=(e:KeyboardEvent)=>{if((e.metaKey||e.ctrlKey)&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();if(issueImportRef.current)return;setDraft('/');focus()}}
     window.addEventListener('keydown',command);return()=>window.removeEventListener('keydown',command)
   },[])
 
