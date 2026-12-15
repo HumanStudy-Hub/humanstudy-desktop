@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type Ref } from 'react'
-import type { AccountStatus, CloudProject, ProjectSummary, ProjectSyncEntry, ProjectSyncStatus, SyncListing } from '../../preload/types'
+import type { ActionRef, AccountStatus, CloudProject, ProjectSummary, ProjectSyncEntry, ProjectSyncStatus, SyncListing } from '../../preload/types'
 import { Studies, type StudiesHandle } from './Studies'
 import { claimAction, holdAction, track } from '../telemetry'
 import { VersionFooter } from './Updates'
@@ -61,6 +61,8 @@ function SyncBadge({ entry, maxBytes }: { entry: ProjectSyncEntry | undefined; m
 type Row = { kind: 'local'; p: ProjectSummary } | { kind: 'cloud'; c: CloudProject }
 
 const baseName = (path: string) => (path.split(/[\\/]/).pop() ?? '').replace(/\.pdf$/i, '').trim() || t('home.untitled')
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path
+const isPdf = (path: string) => /\.pdf$/i.test(path)
 
 export interface HomeHandle {
   /** Same as the "From a paper" card: pick a PDF and start a project. */
@@ -78,6 +80,8 @@ export function Home({ ref, onOpen, onSettings, account, onAccount, kernel, onDo
   const [menu, setMenu] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ dir: string; name: string } | null>(null)
   const [confirmTrash, setConfirmTrash] = useState<string | null>(null)
+  // Several files chosen for a new project: the researcher says which PDF is the paper before the build starts.
+  const [paperChoice, setPaperChoice] = useState<{ files: string[]; main: string; action: ActionRef } | null>(null)
   const [dropping, setDropping] = useState(false)
   const [sync, setSync] = useState<SyncListing | null>(null)
   const [showDeleted, setShowDeleted] = useState(false)
@@ -191,9 +195,23 @@ export function Home({ ref, onOpen, onSettings, account, onAccount, kernel, onDo
     const action = claimAction('project.create_from_paper', true)
     holdAction() // opening the created project continues this operation
     return run(async () => {
-      const pdfPath = await window.humanstudy.projects.pickPdf()
-      if (!pdfPath) return
-      onOpen(await window.humanstudy.projects.create({ name: baseName(pdfPath), pdfPath }, action))
+      const files = await window.humanstudy.projects.pickPapers()
+      if (!files.length) return
+      const pdfs = files.filter(isPdf)
+      if (!pdfs.length) return setError(t('home.paper_need_pdf'))
+      if (files.length === 1) return onOpen(await window.humanstudy.projects.create({ name: baseName(pdfs[0]), pdfPath: pdfs[0] }, action))
+      setPaperChoice({ files, main: pdfs[0], action })
+    })
+  }
+  const startPaperProject = () => {
+    if (!paperChoice) return
+    const { files, main, action } = paperChoice
+    holdAction() // opening the created project continues this operation
+    // The choice stays open until the project exists, so a failed upload or copy can be retried without choosing again.
+    void run(async () => {
+      const dir = await window.humanstudy.projects.create({ name: baseName(main), pdfPath: main, materials: files.filter(f => f !== main) }, action)
+      setPaperChoice(null)
+      onOpen(dir)
     })
   }
   useImperativeHandle(ref, () => ({ fromPaper: () => void fromPaper() }))
@@ -271,6 +289,29 @@ export function Home({ ref, onOpen, onSettings, account, onAccount, kernel, onDo
       onDrop={onDrop}
     >
       {dropping && <div className="drop-hint">{t('transfer.drop')}</div>}
+      {paperChoice && (
+        <div className="overlay">
+          <div className="consent-dialog paper-choice" role="dialog" aria-modal="true" aria-labelledby="paper-choice-title">
+            <h2 id="paper-choice-title">{t('home.paper_choose_title')}</h2>
+            <p className="muted small">{t('home.paper_choose_body')}</p>
+            <fieldset className="paper-choice-list" aria-label={t('home.paper_choose_title')}>
+              {paperChoice.files.map((f) => (
+                <label key={f} className={isPdf(f) ? '' : 'muted'}>
+                  <input type="radio" name="paper-main" value={f} disabled={busy || !isPdf(f)} checked={paperChoice.main === f}
+                    onChange={() => setPaperChoice({ ...paperChoice, main: f })} />
+                  <span>{fileName(f)}</span>
+                  <span className="muted small">{paperChoice.main === f ? t('home.paper_role_main') : t('home.paper_role_material')}</span>
+                </label>
+              ))}
+            </fieldset>
+            {error && <p className="home-error" role="alert">{error}</p>}
+            <div className="row-end">
+              <button className="ghost" disabled={busy} onClick={() => { setPaperChoice(null); setError('') }}>{t('home.paper_choose_cancel')}</button>
+              <button className="primary" autoFocus disabled={busy} onClick={startPaperProject}>{t('home.paper_choose_start')}</button>
+            </div>
+          </div>
+        </div>
+      )}
       <header className="titlebar home-bar">
         <div className="brand">
           <span className="brand-mark" aria-hidden />

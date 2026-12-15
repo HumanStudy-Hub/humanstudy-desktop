@@ -12,8 +12,9 @@ A new study's deliverable is a complete **program.json** (Human Program v2, scho
 a study card **study.json**, and a current offline **artifacts/preview.html**. Program describes the research;
 protocol is the only executable definition. Do not create a duplicate execution graph or Python package.
 For a new paired draft set `protocol.meta.delivery` to `research-program-v1`; the app checks the pair and view.
-First make the complete research document readable across all studies. Do not spend many rounds building
-all experiments before the user asks to run one. A not-yet-prepared scope remains explicitly non-runnable,
+First make the complete research document readable across all studies: read every page of every source
+and extract every study in the first build, without stopping to ask whether to continue. Preparing runnable
+experiments is what waits: do not spend many rounds building all experiments before the user asks to run one. A not-yet-prepared scope remains explicitly non-runnable,
 with that reason distinguished from unavailable source material. Previously prepared scopes remain intact. Existing legacy projects stay unchanged unless migration
 is explicitly requested; their old procedure is in LEGACY.md. Never relabel an old program as a protocol.
 
@@ -36,8 +37,10 @@ references, results tables the text layer loses) with `python .opencode/skills/b
 paper.pdf` (up to 6 page images at a time); open each PNG with the read tool (you can see images) and write
 sourcetext/pages/paper/page-NNN.md in the format at the top of source_pages.py: the page's text, tables as text
 tables, figures described in plain words, every section tagged with where it came from, unreadable parts listed as
-unreadable. Pages of priority `later` (after the references) and `if relevant` (a figure on a clean page) are read
-only when the study needs them (`render --later`, or `render --pages N` for one page). Clean pages need no page
+unreadable. The first build also reads every `later` page (after the references: appendices, instruments and stimuli often sit
+there, and a scanned page shows what it holds only when opened): run `render --later` until it reports none left.
+`if relevant` pages (a figure on a clean page) are read only when the study needs them (`render --pages N` for one
+page). Read every supplied PDF the same way, each with its own `--source`. Clean pages need no page
 file: their text layer is the archive. Wording that will be quoted word for word (stories, questions, prompts,
 instructions) read from an image gets the tag `image-read verbatim` and needs a second, independent reading: give a
 fresh subagent (the task tool) only the PNG path and the section titles, never your transcription, and save its
@@ -170,5 +173,6 @@ Other artifacts are optional and query-driven, never a prerequisite to inspectin
 
 Stop the initial build when the scholarly program is complete, the protocol is structurally valid, every identified study is included or explicitly not prepared/blocked,
 sources/citations and missing items are saved, and the participant preview is prepared. Say plainly what is
-ready, what is missing and which analyses are outside scope. A current experiment preview does not replace the research overview. Do not claim a human replication or independent
+ready, what is missing and which analyses are outside scope. Open questions are program issues (AGENTS.md "Open
+questions"): in chat, give their number by kind and point to the Study document instead of listing them. A current experiment preview does not replace the research overview. Do not claim a human replication or independent
 review. Do not run a paid simulation, download private sources, or publish a study as part of a build.

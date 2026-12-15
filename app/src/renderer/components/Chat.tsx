@@ -5,7 +5,8 @@ import { parseSlash } from '../native-commands'
 import { QuestionCard } from './Question'
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import type { Part, Session } from '../useSession'
-import type { AccountStatus, Allowance, PermissionReply, ProjectEntry } from '../../preload/types'
+import type { AccountStatus, Allowance, PaperBuildState, PermissionReply, ProjectEntry } from '../../preload/types'
+import { buildSections, isBuildRequest, programForProgress } from '../../shared/build-sections'
 import { selectionContext, type SelectedItem } from '../program/labels'
 import type { SettingsSection } from './SettingsDialog'
 import { Markdown, copyText } from './Markdown'
@@ -31,6 +32,8 @@ export interface ChatHandle {
   focus(): void
   /** Append @-mentions of project files (relative paths) to the draft and focus the composer. */
   mention(rels: string[]): void
+  /** Import files as attachments of the next message, then draft it (an open question's "Upload a file"). */
+  attach(files: File[], draft: string, action?: ActionRef): void
 }
 
 interface Props {
@@ -57,6 +60,9 @@ interface Props {
   onOpenStudy(): void
   /** Open a project file (absolute path) in the right pane. */
   onOpenFile(path: string): void
+  /** The project's paper build and its program as saved so far: the chat shows the build as progress. */
+  build?: PaperBuildState
+  program?: unknown
 }
 
 /** Subsequence match on the path; names score higher than folders, prefixes higher still. */
@@ -81,7 +87,7 @@ const flatFiles = (tree: ProjectEntry[]): ProjectEntry[] =>
 
 const MENTION = /(^|\s)@([^\s@]*)$/
 
-export function Chat({ ref, session, selected, onClearSelection, account, onSettings, agreement, onReview, projectDir, tree, model, busyEnter, onModel, kernel, onOpenStudy, onOpenFile, devModels, ownKey }: Props) {
+export function Chat({ ref, session, selected, onClearSelection, account, onSettings, agreement, onReview, projectDir, tree, model, busyEnter, onModel, kernel, onOpenStudy, onOpenFile, devModels, ownKey, build, program }: Props) {
   const [draft, setDraft] = useState('')
   const native = useNativeControls(session,()=>onSettings('general'),devModels || Boolean(ownKey))
   const [commandPick,setCommandPick] = useState(0)
@@ -95,6 +101,13 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   const [attachError, setAttachError] = useState('')
   // Files being copied in (for a published study the app also prepares the copy before it can be sent)
   const [importing, setImporting] = useState<string[]>([])
+  // An open question's reply that arrived while a command was in the composer.
+  // While an open question's file is imported the composer is read-only, so its reply and file arrive together.
+  const [issueImport, setIssueImport] = useState(false)
+  const issueImportRef = useRef(false)
+  issueImportRef.current = issueImport
+  const draftRef = useRef('')
+  draftRef.current = draft
   const [dragging, setDragging] = useState(false)
   const [caret, setCaret] = useState(0)
   const [pick, setPick] = useState(0)
@@ -111,6 +124,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
       focus()
     },
     prefill(text, append = false) {
+      if (issueImportRef.current) { setAttachError('A file for a question is still being added; try again when it is done.'); return }
       if (append && /^[!/]/.test(draft.trim())) {
         setAttachError('Finish or clear the current command draft before adding the sample request.')
         focus()
@@ -124,6 +138,16 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
       const refs = rels.map((r) => '@' + r).join(' ')
       setDraft((d) => (d.trim() ? d.replace(/\s*$/, ' ') : '') + refs + ' ')
       focus()
+    },
+    attach(files, text, action) {
+      // The draft says the file is attached: it appears only once the import has succeeded.
+      // A command draft (/… or !…) is the researcher's: say so instead of mixing a reply into it.
+      if (issueImport || /^[!/]/.test(draftRef.current.trim())) {
+        setAttachError(issueImport ? 'Another file for a question is still being added; upload this one when it is done.' : 'Finish or clear the command in the chat, then upload the file for this question again.')
+        focus()
+        return
+      }
+      void replyWithFiles(files, text, action ?? claimAction('source.import', false, 'pointer'))
     },
   }))
 
@@ -148,7 +172,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     return()=>cancelAnimationFrame(frame)
   }, [session.messages,session.busy])
   useEffect(()=>{
-    const command=(e:KeyboardEvent)=>{if((e.metaKey||e.ctrlKey)&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();setDraft('/');focus()}}
+    const command=(e:KeyboardEvent)=>{if((e.metaKey||e.ctrlKey)&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();if(issueImportRef.current)return;setDraft('/');focus()}}
     window.addEventListener('keydown',command);return()=>window.removeEventListener('keydown',command)
   },[])
 
@@ -179,11 +203,20 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     })
   }
 
+  /** An open question's reply: its files are imported first, then its text joins the draft. */
+  const replyWithFiles = async (files: File[], text: string, action: ActionRef) => {
+    setIssueImport(true)
+    try {
+      if (await attach(files, action)) setDraft(current => current.trim() ? appendChatDraft(current, text) : text)
+    } finally { setIssueImport(false) }
+  }
   const picking = useRef<ActionRef | null>(null)
-  const attach = async (list: File[], action?: ActionRef) => {
-    if (!list.length) return
+  const attach = async (list: File[], action?: ActionRef): Promise<boolean> => {
+    if (!list.length) return false
     setAttachError('')
-    setImporting(list.map((f) => f.name))
+    // Each batch adds and removes only its own entries, so a second import keeps Send closed until it is done too.
+    const batch = list.map((f) => f.name + '\u0000' + crypto.randomUUID())
+    setImporting((now) => [...now, ...batch])
     try {
       const paths = list.map((f) => window.humanstudy.files.pathOf(f)).filter(Boolean)
       const copies = await window.humanstudy.project.importFiles(projectDir, paths, action ?? claimAction('source.import', false, 'pointer'))
@@ -196,10 +229,12 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         }),
       ])
       focus()
+      return copies.length > 0
     } catch (e) {
       setAttachError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : t('chat.attach_failed'))
+      return false
     } finally {
-      setImporting([])
+      setImporting((now) => now.filter((entry) => !batch.includes(entry)))
     }
   }
 
@@ -212,7 +247,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     return selectionContext(selected) + prefix + text
   }
   const submit = () => {
-    if (session.stopping) return
+    if (session.stopping || importing.length) return // a file still being copied in would miss this message
     if(draft.trim().startsWith('!')&&draft.trim().length>1){void session.native({operation:'shell',input:{command:draft.trim().slice(1)}}).catch(()=>undefined);setDraft('');return}
     if(parseSlash(draft)){void native.execute(draft);setDraft('');return}
     const full = compose()
@@ -229,12 +264,28 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     if(!message.nativeId)return
     try{await session.native({operation:'undo',input:{messageID:message.nativeId}});setDraft(message.parts.filter(p=>p.kind==='text').map(p=>p.text).join('\n'));requestAnimationFrame(()=>input.current?.focus())}catch(error){setAttachError(String(error))}
   },[session.native])
-  const canSend = !session.stopping && (draft.trim().length > 0 || attached.length > 0) && Boolean(session.id)
+  const canSend = !session.stopping && !importing.length && (draft.trim().length > 0 || attached.length > 0) && Boolean(session.id)
   const settingUp = kernel.status != null && kernel.status.state !== 'ready'
   const tools = useMemo(()=>session.messages.filter(m => m.role === 'assistant').at(-1)?.parts.filter((p): p is Extract<Part, { kind: 'tool' }> => p.kind === 'tool') ?? [],[session.messages])
   const activity = useMemo(()=>researchActivity(tools,projectDir),[tools,projectDir])
   const runningTool = tools.some(p => p.state === 'pending' || p.state === 'running')
-  const statusLine = session.stopping ? t('chat.stopping') : session.status==='compacting'?'Organizing conversation context…':session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.busy ? (session.status === 'stalled' ? t('activity.stalled') : session.status === 'recovering' ? t('activity.recovery') : session.status === 'reconnecting' ? t('activity.reconnecting') : runningTool ? '' : t(activity.key, activity.vars)) : session.status === 'aborted' ? '' : session.status
+  // The automatic paper build: its request and replies show as a progress card, not as instructions and steps.
+  const buildTurns = useMemo(() => {
+    const roles = new Map<number, 'request' | 'reply'>()
+    let inBuild = false
+    for (const m of session.messages) {
+      if (m.role === 'user') {
+        inBuild = m.parts.some(p => p.kind === 'text' && isBuildRequest(p.text))
+        if (inBuild) roles.set(m.id, 'request')
+      } else if (inBuild) roles.set(m.id, 'reply')
+    }
+    return roles
+  }, [session.messages])
+  const lastMessage = session.messages.at(-1)
+  // The card stays while the app still checks the saved study after the agent's turn has ended.
+  const buildActive = build?.status === 'running' && Boolean(session.id) && build.sessionId === session.id
+  const buildLive = lastMessage !== undefined && buildTurns.has(lastMessage.id) && (session.busy || buildActive)
+  const statusLine = buildLive ? (session.stopping ? t('chat.stopping') : session.status === 'compacting' ? 'Organizing conversation context…' : session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.status === 'stalled' ? t('activity.stalled') : session.status === 'recovering' ? t('activity.recovery') : session.status === 'reconnecting' ? t('activity.reconnecting') : '') : session.stopping ? t('chat.stopping') : session.status==='compacting'?'Organizing conversation context…':session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.busy ? (session.status === 'stalled' ? t('activity.stalled') : session.status === 'recovering' ? t('activity.recovery') : session.status === 'reconnecting' ? t('activity.reconnecting') : runningTool ? '' : t(activity.key, activity.vars)) : session.status === 'aborted' ? '' : session.status
   const u = session.usage
   const allowanceMsg = allowanceMessage(allowance, 'chat')
   const lastAssistant = session.messages.length ? session.messages[session.messages.length - 1].id : -1
@@ -264,7 +315,17 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         {session.resumedWithContext && session.messages.length > 0 && (
           <p className="resumed-note small muted">{t('chat.resumed')}</p>
         )}
-        {session.messages.map(m=><MessageRow key={m.id} message={m} live={session.busy&&m.id===lastAssistant} files={files} projectDir={projectDir} home={home} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile} onReply={session.reply} onAnswer={session.answerQuestion} onReject={session.rejectQuestion} timestamps={native.timestamps} editable={!session.busy} onEdit={editTurn}/>)}
+        {session.messages.map((m,i)=>{
+          const role=buildTurns.get(m.id)
+          if(role==='request')return <div key={m.id} className="msg user build-request">{t('build.chat_request')}{m.nativeId&&<button className="link native-edit" disabled={session.busy} title="Edit from this turn; later tracked changes are undone" onClick={()=>void editTurn(m)}>Edit / retry</button>}</div>
+          if(role==='reply'){
+            const next=session.messages[i+1]
+            const lastOfTurn=!next||next.role==='user'
+            return <BuildReply key={m.id} message={m} live={session.busy&&m.id===lastAssistant} lastOfTurn={lastOfTurn} files={files} projectDir={projectDir} home={home} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile} onReply={session.reply} onAnswer={session.answerQuestion} onReject={session.rejectQuestion}/>
+          }
+          return <MessageRow key={m.id} message={m} live={session.busy&&m.id===lastAssistant} files={files} projectDir={projectDir} home={home} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile} onReply={session.reply} onAnswer={session.answerQuestion} onReject={session.rejectQuestion} timestamps={native.timestamps} editable={!session.busy} onEdit={editTurn}/>
+        })}
+        {buildLive && <BuildChatProgress build={build} program={program} waiting={session.waitingForQuestion || session.waitingForPermission}/>}
         {session.error && <div className="part error">{t('chat.unavailable', { error: session.error })}</div>}
         {statusLine && (
           <div className="status">
@@ -317,7 +378,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
           <div className="chips attachments">
             {importing.map((name, i) => (
               <span key={'importing:' + name + i} className="chip file busy" aria-busy="true" title={t('chat.attach_preparing')}>
-                {t('chat.attach_preparing_named', { name })}
+                {t('chat.attach_preparing_named', { name: name.split('\u0000')[0] })}
               </span>
             ))}
             {attached.map((a, i) => (
@@ -357,6 +418,8 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         <textarea
           ref={input}
           rows={3}
+          readOnly={issueImport}
+          aria-busy={issueImport || undefined}
           value={draft}
           placeholder={session.id ? t('chat.placeholder') : settingUp ? t('chat.setting_up') : t('chat.starting')}
           onChange={(e) => {
@@ -479,6 +542,42 @@ const MessageRow = memo(function MessageRow({message:m,live,files,projectDir,hom
     {m.role==='user'&&m.nativeId&&<button className="link native-edit" disabled={!editable} title="Edit from this turn; later tracked changes are undone" onClick={()=>onEdit(m)}>Edit / retry</button>}
   </div>
 })
+
+/** One reply in the paper build: during the build only questions and errors show (the progress card says the
+ *  rest); afterwards the final report shows, with the build's steps folded away underneath. */
+const BuildReply = memo(function BuildReply({message:m,live,lastOfTurn,files,projectDir,home,onOpenStudy,onOpenFile,onReply,onAnswer,onReject}:{message:Session['messages'][number];live:boolean;lastOfTurn:boolean;files:ProjectEntry[];projectDir:string;home?:string;onOpenStudy():void;onOpenFile(path:string):void;onReply(id:string,response:PermissionReply):void;onAnswer(id:string,answers:string[][]):Promise<void>;onReject(id:string):Promise<void>}){
+  // What the researcher may need during the build: questions with the text that explains them, errors, failed steps.
+  const asks=new Set<Part>()
+  m.parts.forEach((p,i)=>{if(p.kind==='question'){asks.add(p);const before=m.parts.slice(0,i).reverse().find(x=>x.kind==='text');if(before)asks.add(before)}})
+  const needsYou=m.parts.filter(p=>asks.has(p)||p.kind==='error'||(p.kind==='permission'&&(p.resolved||p.expired))||(p.kind==='tool'&&p.state==='error'))
+  const report=!live&&lastOfTurn?m.parts.filter((p):p is Extract<Part,{kind:'text'}>=>p.kind==='text'&&p.text.trim().length>0).at(-1):undefined
+  const steps=m.parts.filter(p=>!needsYou.includes(p)&&p!==report)
+  if(!needsYou.length&&!report&&(live||!steps.length))return null
+  return <div className="msg assistant build-reply">
+    {needsYou.map((p,i)=>p.kind==='tool'?<div key={i}><div className="part error">{t('build.chat_step_failed',{step:p.detail||p.tool})}</div><ToolGroup parts={[p]} live={false} onOpenStudy={onOpenStudy} projectDir={projectDir} home={home}/></div>:<PartView key={i} part={p} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
+    {report&&<div className="part text md-part"><Markdown text={report.text}/></div>}
+    {!live&&steps.length>0&&<details className="build-steps-log"><summary className="muted small">{t('build.chat_steps')}</summary>
+      {groupParts(steps).map((g,i)=>g.tools?<div key={i}><ToolGroup parts={g.tools} live={false} onOpenStudy={onOpenStudy} projectDir={projectDir} home={home}/><WrittenCards parts={g.tools} files={files} projectDir={projectDir} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile}/></div>:<PartView key={i} part={g.part!} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
+    </details>}
+    {report&&<CopyMessage message={[report]}/>}
+  </div>
+})
+
+/** The build's progress by the Study document's sections: done, being extracted, still to come. */
+function BuildChatProgress({build,program,waiting}:{build?:PaperBuildState;program?:unknown;waiting:boolean}){
+  let sections:ReturnType<typeof buildSections>
+  try{sections=buildSections(programForProgress(program),{status:build?.status??'running',phase:build?.phase??'reading'})}
+  catch{sections=buildSections(null,{status:'running',phase:build?.phase??'reading'})} // never let a checkpoint break the chat
+  const label=(s:{id:string;title:string})=>s.id.startsWith('study:')?s.title:t(`build.section_${s.id}`)
+  return <div className="build-chat-progress" role="status" aria-live="polite">
+    <strong>{t('build.title')}</strong>
+    <ol>{sections.map(s=><li key={s.id} className={s.state} aria-current={s.state==='current'?'step':undefined}>
+      <span>{label(s)}</span>
+      <span className="muted small">{s.state==='done'?t('build.section_done'):s.state==='current'?t('build.section_current'):''}{s.detail&&s.state!=='done'?` · ${s.detail.done}/${s.detail.total}`:''}</span>
+    </li>)}</ol>
+    {waiting&&<p className="small">{t('build.chat_waiting')}</p>}
+  </div>
+}
 
 function QueuedItem({ text, onEdit, onRemove }: { text: string; onEdit(t: string): void; onRemove(): void }) {
   const [editing, setEditing] = useState(false)

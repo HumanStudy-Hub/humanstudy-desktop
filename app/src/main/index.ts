@@ -20,7 +20,19 @@ import {
   isAllowedExternal,
   setCommunityCacheDir,
 } from './community'
-import { createProject, isInside, isProject, isWithin, listProjects, renameProject, trashProject } from './projects'
+import { createProject, isInside, isProject, isWithin, listProjects, MAX_PAPER_MATERIALS, nameKey, portableName, renameProject, trashProject } from './projects'
+
+/** One import at a time per destination folder (name allocation and copy). */
+const folderLocks = new Map<string, Promise<void>>()
+async function lockFolder(dir: string): Promise<() => void> {
+  const before = folderLocks.get(dir) ?? Promise.resolve()
+  let release!: () => void
+  const mine = new Promise<void>(r => { release = r })
+  const chained = before.then(() => mine)
+  folderLocks.set(dir, chained)
+  await before
+  return () => { release(); if (folderLocks.get(dir) === chained) folderLocks.delete(dir) }
+}
 import { exportStudy, importStudy, includesChat, PACKAGE_SUFFIX, packageName, previewExport, sweepImports, TransferError } from './study-transfer'
 import { createProjectSync, sweepSyncTemps, type PendingDelete, type SyncEngine } from './project-sync'
 import { createCloud } from './project-sync-cloud'
@@ -754,11 +766,22 @@ app.whenReady().then(() => {
       } else {
         await assertProjectWritePath(root, join(root, folder))
         await mkdir(join(root, folder), { recursive: true })
-        const ext = extname(name)
-        const stem = name.slice(0, name.length - ext.length)
-        target = join(root, folder, name)
-        for (let n = 2; existsSync(target); n++) target = join(root, folder, `${stem} ${n}${ext}`)
-        name = basename(target)
+        // A name the study/cloud transfer keeps, unique ignoring case among the files already there; allocated and
+        // copied under one lock per folder, so two imports never pick names that collide.
+        const dest = join(root, folder)
+        const release = await lockFolder(dest)
+        try {
+          const taken = new Set((await readdir(dest).catch(() => [] as string[])).map(nameKey))
+          name = portableName(name, folder.split(sep).join('/'), taken)
+          target = join(dest, name)
+          await assertProjectWritePath(root, target)
+          telemetry.noteImport(root, relative(root, target), ref)
+          await copyFile(src, target, 1) // COPYFILE_EXCL: never overwrite
+        } finally { release() }
+        telemetry.noteFsChange(root, relative(root, target))
+        out.push({ name: basename(target), path: target, url: toUrl(target), ext: extname(target).slice(1).toLowerCase() })
+        if (published) privateImports.set(root, new Set([...(privateImports.get(root) ?? []), relative(root, target).split(sep).join('/')]))
+        continue
       }
       await assertProjectWritePath(root, target)
       telemetry.noteImport(root, relative(root, target), ref)
@@ -790,12 +813,12 @@ app.whenReady().then(() => {
       throw err
     }
   })
-  ipcMain.handle('projects:create', async (_e, input: { name: string; pdfPath?: string; sample?: boolean }, action?: unknown) => {
+  ipcMain.handle('projects:create', async (_e, input: { name: string; pdfPath?: string; materials?: string[]; sample?: boolean }, action?: unknown) => {
     const ref = actionRef(action)
     const dir = await createProject(input)
     await projectSync?.claim(dir) // made while signed in: this account's, never uploaded to another
     telemetry.noteProjectCreated(dir, ref)
-    telemetry.track('project.created', { metadata: { sample: Boolean(input?.sample), withPaper: Boolean(input?.pdfPath) }, ...(ref ? { action: ref } : {}) }, dir)
+    telemetry.track('project.created', { metadata: { sample: Boolean(input?.sample), withPaper: Boolean(input?.pdfPath), materials: Array.isArray(input?.materials) ? input.materials.length : 0 }, ...(ref ? { action: ref } : {}) }, dir)
     return dir
   })
   ipcMain.handle('projects:pickPdf', async () => {
@@ -807,6 +830,19 @@ app.whenReady().then(() => {
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     return r.canceled ? null : (r.filePaths[0] ?? null)
+  })
+  // The paper with its appendix, instructions or other materials in one choice; the renderer asks which is the paper.
+  ipcMain.handle('projects:pickPapers', async () => {
+    const win = BrowserWindow.getFocusedWindow()
+    const opts = {
+      title: 'Choose the paper and any supplementary files',
+      properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>,
+      filters: [{ name: 'Papers and materials', extensions: ['pdf', 'docx', 'doc', 'txt', 'md', 'rtf', 'csv', 'xlsx', 'xls', 'qsf', 'json', 'zip', 'png', 'jpg', 'jpeg'] }, { name: 'All files', extensions: ['*'] }],
+    }
+    const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (r.canceled) return []
+    if (r.filePaths.length > MAX_PAPER_MATERIALS + 1) throw new Error(`Choose at most ${MAX_PAPER_MATERIALS + 1} files: the paper and up to ${MAX_PAPER_MATERIALS} supplements.`)
+    return r.filePaths
   })
   ipcMain.handle('projects:rename', async (_e, dir: string, name: string) => {
     const from = resolve(dir)

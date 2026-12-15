@@ -39,6 +39,7 @@ export function runCommand(command: AppCommand, arg?: string): void {
   commandHandler?.(command, arg)
 }
 
+
 export default function App() {
   useLang() // re-render the whole tree when the language changes
   const [project, setProject] = useState<ProjectSnapshot | null>(null)
@@ -138,8 +139,12 @@ export default function App() {
   const buildPending = Boolean(project?.pdf && project.build?.status === 'pending')
   const { startPaperBuild } = session
   useEffect(() => {
-    if (agentReady && session.id && !session.busy && buildPending) void startPaperBuild(t('build.prompt')).catch(() => undefined)
-  }, [agentReady, session.id, session.busy, buildPending, startPaperBuild])
+    if (!agentReady || !session.id || session.busy || !buildPending) return
+    // The files chosen with the paper (paper-build.json keeps them across a retry); never other sources/ files.
+    const materials = (project?.build?.materials ?? []).filter(rel => typeof rel === 'string' && /^sources\/[^/]+$/.test(rel))
+    const prompt = materials.length ? `${t('build.prompt')}\n\n${t('build.prompt_materials', { files: JSON.stringify(materials) })}` : t('build.prompt')
+    void startPaperBuild(prompt).catch(() => undefined)
+  }, [agentReady, session.id, session.busy, buildPending, startPaperBuild, project?.build?.materials])
   useEffect(() => { setSource(null) }, [project?.dir])
   // What the agent is doing, in the chat's own words, for the Simulation tab's live line.
   const agentActivity = useMemo(() => {
@@ -666,6 +671,8 @@ export default function App() {
                 kernel={kernel}
                 onOpenStudy={openStudy}
                 onOpenFile={openFile}
+                build={project.build}
+                program={project.program}
               />
             </>
           ) : (
@@ -716,6 +723,7 @@ export default function App() {
               onClearSelection={() => setSelected([])}
               onAskSelection={askSelection}
               onPrefill={prefill}
+              onAttachToChat={(files, draft, action) => { setPane('agent', true); requestAnimationFrame(() => chat.current?.attach(files, draft, action)) }}
               onFixProgram={text => { track('program.fix_requested'); prefill(text) }}
               onPick={pick}
               onFold={() => setPane('program', false)}

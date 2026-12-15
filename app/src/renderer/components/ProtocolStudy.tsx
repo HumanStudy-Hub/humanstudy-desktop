@@ -22,7 +22,7 @@ async function previewRevision(text: string, html: string): Promise<string | nul
   } catch { return null }
 }
 
-export function ProtocolStudy({ text, preview, program, problems = [], previewRequest = 0, preparingPreview = false, onSource, onAsk }: { text: string; preview?: ProjectEntry; program?: HumanProgram | null; problems?: string[]; previewRequest?: number; preparingPreview?: boolean; onSource(ref: SourceRef): void; onAsk?(text: string): void }) {
+export function ProtocolStudy({ text, preview, program, problems = [], previewRequest = 0, preparingPreview = false, onSource, onAsk, onAttach }: { text: string; preview?: ProjectEntry; program?: HumanProgram | null; problems?: string[]; previewRequest?: number; preparingPreview?: boolean; onSource(ref: SourceRef): void; onAsk?(text: string): void; onAttach?(files: File[], draft: string, action?: import('../../preload/types').ActionRef): void }) {
   const previewSection = useRef<HTMLDetailsElement>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [about, setAbout] = useState(false)
@@ -42,7 +42,7 @@ export function ProtocolStudy({ text, preview, program, problems = [], previewRe
       previewSection.current.scrollIntoView({ block: 'nearest' })
     }
   }, [previewRequest, view])
-  const research = program ? <ResearchOverview program={program} problems={problems} text={text} onSource={onSource} onAsk={onAsk} /> : null
+  const research = program ? <ResearchOverview program={program} problems={problems} text={text} onSource={onSource} onAsk={onAsk} onAttach={onAttach} /> : null
   let p: Record<string, any>
   try { p = JSON.parse(text); if (!p || typeof p !== 'object' || Array.isArray(p)) throw Error() }
   catch { return research ? <section className="protocol-research-document">{research}<p className="research-overview muted">{t('protocol.invalid')}</p></section> : <div className="empty-state">{t('protocol.invalid')}</div> }
