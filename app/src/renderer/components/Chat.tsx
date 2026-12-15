@@ -102,9 +102,9 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   // Files being copied in (for a published study the app also prepares the copy before it can be sent)
   const [importing, setImporting] = useState<string[]>([])
   // An open question's reply that arrived while a command was in the composer.
-  const pendingReply = useRef<string | null>(null)
+  const pendingReply = useRef<string[]>([])
   useEffect(() => {
-    if (pendingReply.current && !draft.trim()) { const text = pendingReply.current; pendingReply.current = null; setDraft(text) }
+    if (pendingReply.current.length && !draft.trim()) { const text = pendingReply.current.join('\n\n'); pendingReply.current = []; setDraft(text) }
   }, [draft])
   const [dragging, setDragging] = useState(false)
   const [caret, setCaret] = useState(0)
@@ -142,7 +142,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
       void attach(files, action ?? claimAction('source.import', false, 'pointer')).then(ok => {
         if (!ok) return
         setDraft(current => {
-          if (/^[!/]/.test(current.trim())) { pendingReply.current = text; return current }
+          if (/^[!/]/.test(current.trim())) { pendingReply.current.push(text); return current }
           return current.trim() ? appendChatDraft(current, text) : text
         })
       })

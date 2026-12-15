@@ -297,7 +297,7 @@ export function Home({ ref, onOpen, onSettings, account, onAccount, kernel, onDo
             <fieldset className="paper-choice-list" aria-label={t('home.paper_choose_title')}>
               {paperChoice.files.map((f) => (
                 <label key={f} className={isPdf(f) ? '' : 'muted'}>
-                  <input type="radio" name="paper-main" value={f} disabled={!isPdf(f)} checked={paperChoice.main === f}
+                  <input type="radio" name="paper-main" value={f} disabled={busy || !isPdf(f)} checked={paperChoice.main === f}
                     onChange={() => setPaperChoice({ ...paperChoice, main: f })} />
                   <span>{fileName(f)}</span>
                   <span className="muted small">{paperChoice.main === f ? t('home.paper_role_main') : t('home.paper_role_material')}</span>
@@ -306,7 +306,7 @@ export function Home({ ref, onOpen, onSettings, account, onAccount, kernel, onDo
             </fieldset>
             {error && <p className="home-error" role="alert">{error}</p>}
             <div className="row-end">
-              <button className="ghost" onClick={() => { setPaperChoice(null); setError('') }}>{t('home.paper_choose_cancel')}</button>
+              <button className="ghost" disabled={busy} onClick={() => { setPaperChoice(null); setError('') }}>{t('home.paper_choose_cancel')}</button>
               <button className="primary" autoFocus disabled={busy} onClick={startPaperProject}>{t('home.paper_choose_start')}</button>
             </div>
           </div>

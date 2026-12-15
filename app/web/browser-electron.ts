@@ -63,11 +63,25 @@ function encode(v: unknown): unknown {
 const uploads = new Map<string, Promise<unknown>>()
 const failedUploads = new Map<string, Error>()
 const UPLOAD_LIMIT = 200 << 20
-function upload(file: File): string {
-  const id = crypto.randomUUID()
+// The picked file behind each staged path, so a call that names a failed upload can send it again.
+const pickedFiles = new Map<string, File>()
+/** A staging name the upload route accepts: no leading dot, at most 200 UTF-8 bytes, extension kept. */
+function stagingName(raw: string): string {
+  let name = raw.replace(/[/\\]/g, '_').replace(/^\./, 'file.') || 'file'
+  const dot = name.lastIndexOf('.'), ext = dot > 0 && name.length - dot <= 13 ? name.slice(dot) : ''
+  let stem = ext ? name.slice(0, dot) : name
+  const bytes = (s: string) => [...s].reduce((n, c) => { const u = c.codePointAt(0)!; return n + (u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4) }, 0)
+  while (bytes(stem + ext) > 200) stem = [...stem].slice(0, -1).join('')
+  name = (stem || 'file') + ext
+  return name
+}
+function upload(file: File, again?: { id: string; path: string }): string {
+  const id = again?.id ?? crypto.randomUUID()
   // The staging route refuses names that start with a dot; the project copy gets its portable name later.
-  const name = file.name.replace(/[/\\]/g, '_').replace(/^\./, 'file.') || 'file'
-  const path = [config.uploads, id, name].join(config.sep)
+  const name = stagingName(file.name)
+  const path = again?.path ?? [config.uploads, id, name].join(config.sep)
+  pickedFiles.set(path, file)
+  failedUploads.delete(path)
   // The server stops reading at 200 MB (server.cjs); say so before sending, instead of a dropped connection.
   const p = (file.size > UPLOAD_LIMIT
     ? Promise.reject(new Error(`${name} is larger than 200 MB, the most the online workspace accepts.`))
@@ -95,7 +109,7 @@ function pickMany(accept: string, max: number, maxBytes: number): Promise<string
       const big = files.find((f) => f.size > UPLOAD_LIMIT)
       if (big) { done = true; input.remove(); return reject(new Error(`${big.name} is larger than 200 MB, the most the online workspace accepts.`)) }
       if (files.reduce((n, f) => n + f.size, 0) > maxBytes) { done = true; input.remove(); return reject(new Error(`These files together are larger than ${maxBytes >> 20} MB, more than a project can hold. Choose fewer files.`)) }
-      finish(files.map(upload))
+      finish(files.map((f) => upload(f)))
     })
     input.addEventListener('cancel', () => finish([]))
     document.body.appendChild(input)
@@ -142,6 +156,12 @@ async function call(channel: string, args: unknown[], signal?: AbortSignal): Pro
     else if (value && typeof value === 'object') Object.values(value).forEach(collect)
   }
   collect(args)
+  // A failed upload this call names is sent once more (a retried Start, after a dropped connection).
+  for (const path of paths) {
+    const file = failedUploads.has(path) ? pickedFiles.get(path) : undefined
+    const id = path.split(config.sep).at(-2)
+    if (file && id && file.size <= UPLOAD_LIMIT) upload(file, { id, path })
+  }
   await Promise.allSettled([...uploads].filter(([path]) => paths.has(path)).map(([, pending]) => pending))
   if (failedUploads.size) {
     for (const [path, error] of failedUploads) if (paths.has(path)) throw new Error(`Error invoking remote method '${channel}': Error: ${error.message}`)
