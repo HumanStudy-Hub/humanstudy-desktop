@@ -102,14 +102,15 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   // Files being copied in (for a published study the app also prepares the copy before it can be sent)
   const [importing, setImporting] = useState<string[]>([])
   // An open question's reply that arrived while a command was in the composer.
-  const pendingReply = useRef<{ files: File[]; text: string; action: ActionRef }[]>([])
+  // An open question's reply text whose files are attached, waiting while a command typed meanwhile is in the composer.
+  const pendingReply = useRef<string | null>(null)
   const draftRef = useRef('')
   draftRef.current = draft
   useEffect(() => {
-    if (!pendingReply.current.length || /^[!/]/.test(draft.trim())) return
-    const queued = pendingReply.current
-    pendingReply.current = []
-    void (async () => { for (const q of queued) await replyWithFiles(q.files, q.text, q.action) })()
+    if (pendingReply.current === null || /^[!/]/.test(draft.trim())) return
+    const text = pendingReply.current
+    pendingReply.current = null
+    setDraft(current => current.trim() ? appendChatDraft(current, text) : text)
   }, [draft])
   const [dragging, setDragging] = useState(false)
   const [caret, setCaret] = useState(0)
@@ -143,10 +144,13 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     },
     attach(files, text, action) {
       // The draft says the file is attached: it appears only once the import has succeeded.
-      const ref = action ?? claimAction('source.import', false, 'pointer')
-      // A command draft (/… or !…) is kept: the reply and its files wait together until it is sent or cleared.
-      if (/^[!/]/.test(draftRef.current.trim())) { pendingReply.current.push({ files, text, action: ref }); return }
-      void replyWithFiles(files, text, ref)
+      // A command draft (/… or !…) is the researcher's: say so instead of mixing a reply into it.
+      if (/^[!/]/.test(draftRef.current.trim())) {
+        setAttachError('Finish or clear the command in the chat, then upload the file for this question again.')
+        focus()
+        return
+      }
+      void replyWithFiles(files, text, action ?? claimAction('source.import', false, 'pointer'))
     },
   }))
 
@@ -204,7 +208,14 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
 
   /** An open question's reply: its files are imported first, then its text joins the draft. */
   const replyWithFiles = async (files: File[], text: string, action: ActionRef) => {
-    if (await attach(files, action)) setDraft(current => current.trim() ? appendChatDraft(current, text) : text)
+    if (!(await attach(files, action))) return
+    if (/^[!/]/.test(draftRef.current.trim())) {
+      // A command was typed during the import: the reply joins the draft once the command is sent or cleared.
+      pendingReply.current = pendingReply.current ? `${pendingReply.current}\n\n${text}` : text
+      setAttachError('The file is attached. The reply text is added after you send or clear the command.')
+      return
+    }
+    setDraft(current => current.trim() ? appendChatDraft(current, text) : text)
   }
   const picking = useRef<ActionRef | null>(null)
   const attach = async (list: File[], action?: ActionRef): Promise<boolean> => {
