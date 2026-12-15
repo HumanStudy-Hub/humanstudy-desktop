@@ -102,16 +102,10 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   // Files being copied in (for a published study the app also prepares the copy before it can be sent)
   const [importing, setImporting] = useState<string[]>([])
   // An open question's reply that arrived while a command was in the composer.
-  // An open question's reply text whose files are attached, waiting while a command typed meanwhile is in the composer.
-  const pendingReply = useRef<string | null>(null)
+  // While an open question's file is imported the composer is read-only, so its reply and file arrive together.
+  const [issueImport, setIssueImport] = useState(false)
   const draftRef = useRef('')
   draftRef.current = draft
-  useEffect(() => {
-    if (pendingReply.current === null || /^[!/]/.test(draft.trim())) return
-    const text = pendingReply.current
-    pendingReply.current = null
-    setDraft(current => current.trim() ? appendChatDraft(current, text) : text)
-  }, [draft])
   const [dragging, setDragging] = useState(false)
   const [caret, setCaret] = useState(0)
   const [pick, setPick] = useState(0)
@@ -145,8 +139,8 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     attach(files, text, action) {
       // The draft says the file is attached: it appears only once the import has succeeded.
       // A command draft (/… or !…) is the researcher's: say so instead of mixing a reply into it.
-      if (/^[!/]/.test(draftRef.current.trim())) {
-        setAttachError('Finish or clear the command in the chat, then upload the file for this question again.')
+      if (issueImport || /^[!/]/.test(draftRef.current.trim())) {
+        setAttachError(issueImport ? 'Another file for a question is still being added; upload this one when it is done.' : 'Finish or clear the command in the chat, then upload the file for this question again.')
         focus()
         return
       }
@@ -208,14 +202,10 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
 
   /** An open question's reply: its files are imported first, then its text joins the draft. */
   const replyWithFiles = async (files: File[], text: string, action: ActionRef) => {
-    if (!(await attach(files, action))) return
-    if (/^[!/]/.test(draftRef.current.trim())) {
-      // A command was typed during the import: the reply joins the draft once the command is sent or cleared.
-      pendingReply.current = pendingReply.current ? `${pendingReply.current}\n\n${text}` : text
-      setAttachError('The file is attached. The reply text is added after you send or clear the command.')
-      return
-    }
-    setDraft(current => current.trim() ? appendChatDraft(current, text) : text)
+    setIssueImport(true)
+    try {
+      if (await attach(files, action)) setDraft(current => current.trim() ? appendChatDraft(current, text) : text)
+    } finally { setIssueImport(false) }
   }
   const picking = useRef<ActionRef | null>(null)
   const attach = async (list: File[], action?: ActionRef): Promise<boolean> => {
@@ -425,6 +415,8 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         <textarea
           ref={input}
           rows={3}
+          readOnly={issueImport}
+          aria-busy={issueImport || undefined}
           value={draft}
           placeholder={session.id ? t('chat.placeholder') : settingUp ? t('chat.setting_up') : t('chat.starting')}
           onChange={(e) => {
