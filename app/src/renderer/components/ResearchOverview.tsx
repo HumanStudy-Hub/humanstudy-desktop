@@ -23,7 +23,7 @@ const detailGroups = [
 
 type ProtocolArm = { id: string; runnable?: boolean; why?: string }
 
-export function ResearchOverview({ program, text, problems: documentProblems = [], onSource, onAsk, onAttach }: { program: HumanProgram; text: string; problems?: string[]; onSource(ref: SourceRef): void; onAsk?(text: string): void; onAttach?(files: File[], draft: string): void }) {
+export function ResearchOverview({ program, text, problems: documentProblems = [], onSource, onAsk, onAttach }: { program: HumanProgram; text: string; problems?: string[]; onSource(ref: SourceRef): void; onAsk?(text: string): void; onAttach?(files: File[], draft: string, action?: import('../../preload/types').ActionRef): void }) {
   const anchorPrefix = useId()
   const protocol = useMemo(() => {
     try { return JSON.parse(text) } catch { return null }
@@ -156,7 +156,17 @@ export function ResearchOverview({ program, text, problems: documentProblems = [
   </details>
 
   // Open questions: each in its experiment's section (paper-wide ones under the overview), listed at the top.
-  const issues = (Array.isArray(program.issues) ? program.issues : []).map((issue, index) => ({ issue, id: `${anchorPrefix}-issue-${index}`, studyId: issue.studyId && studiesById.has(issue.studyId) ? issue.studyId : null }))
+  // An issue without a studyId belongs to the one experiment its step or node is scoped to, if there is exactly one.
+  const issueStudy = (issue: HumanProgram['issues'][number]): string | null => {
+    if (issue.studyId) return studiesById.has(issue.studyId) ? issue.studyId : null
+    const step = issue.stepId ? stepsById.get(issue.stepId) : undefined
+    if (step && studiesById.has(step.studyId)) return step.studyId
+    const node = issue.nodeId ? nodesById.get(issue.nodeId) : undefined
+    const field = node && issue.fieldId ? node.fields.find(f => f.id === issue.fieldId) : undefined
+    const ids = field?.studyIds?.length ? field.studyIds : node?.studyIds ?? []
+    return ids.length === 1 && studiesById.has(ids[0]) ? ids[0] : null
+  }
+  const issues = (Array.isArray(program.issues) ? program.issues : []).map((issue, index) => ({ issue, id: `${anchorPrefix}-issue-${index}`, studyId: issueStudy(issue) }))
   const drawIssues = (studyId: string | null) => {
     const mine = issues.filter(entry => entry.studyId === studyId)
     return mine.length > 0 && <div className="research-issue-list">

@@ -817,7 +817,9 @@ app.whenReady().then(() => {
       filters: [{ name: 'Papers and materials', extensions: ['pdf', 'docx', 'doc', 'txt', 'md', 'rtf', 'csv', 'xlsx', 'xls', 'qsf', 'json', 'zip', 'png', 'jpg', 'jpeg'] }, { name: 'All files', extensions: ['*'] }],
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-    return r.canceled ? [] : r.filePaths.slice(0, MAX_PAPER_MATERIALS + 1)
+    if (r.canceled) return []
+    if (r.filePaths.length > MAX_PAPER_MATERIALS + 1) throw new Error(`Choose at most ${MAX_PAPER_MATERIALS + 1} files: the paper and up to ${MAX_PAPER_MATERIALS} supplements.`)
+    return r.filePaths
   })
   ipcMain.handle('projects:rename', async (_e, dir: string, name: string) => {
     const from = resolve(dir)

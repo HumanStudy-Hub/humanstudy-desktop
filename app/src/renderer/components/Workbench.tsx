@@ -105,7 +105,7 @@ interface Props extends Pick<StudyModelProps, 'selectedIds' | 'onPick' | 'onSour
   /** Send the agent a message about a program.json that needs fixing. */
   onFixProgram?(text: string): void
   /** Attach files to the next chat message and draft it (an open question's upload). */
-  onAttachToChat?(files: File[], draft: string): void
+  onAttachToChat?(files: File[], draft: string, action?: import('../../preload/types').ActionRef): void
   onFold(): void
   onRunSimulation?(approval: string): void
   /** Model access (signed in): the Simulation tab's Run is disabled without it. */

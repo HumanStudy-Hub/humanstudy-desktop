@@ -3,6 +3,8 @@
 // assistant, which updates the program; the researcher sends it, and a settled question then disappears.
 import { useRef, type ReactNode } from 'react'
 import type { HumanProgram } from '../../shared/human-program'
+import type { ActionRef } from '../../preload/types'
+import { claimAction } from '../telemetry'
 
 export type ProgramIssue = HumanProgram['issues'][number]
 export type IssueKind = 'supply' | 'check' | 'decide'
@@ -35,10 +37,12 @@ export const issueDrafts = {
   instruct: (i: ProgramIssue) => `For ${quote(i)}, handle it this way instead: `,
 }
 
-type Actions = { onAsk?(draft: string): void; onAttach?(files: File[], draft: string): void }
+type Actions = { onAsk?(draft: string): void; onAttach?(files: File[], draft: string, action?: ActionRef): void }
 
 export function IssueCard({ issue, program, id, sources, onAsk, onAttach }: { issue: ProgramIssue; program: HumanProgram; id: string; sources: ReactNode } & Actions) {
   const file = useRef<HTMLInputElement>(null)
+  // The click that opened the picker is the import's cause, as with the chat's own attach button.
+  const picking = useRef<ActionRef | undefined>(undefined)
   const kind = issueKind(issue)
   const place = issuePlace(program, issue)
   return <details className={`research-issue ${kind}`} id={id}>
@@ -52,11 +56,12 @@ export function IssueCard({ issue, program, id, sources, onAsk, onAttach }: { is
       {kind === 'supply' && <>
         <button className="ghost small" onClick={() => onAsk(issueDrafts.supply(issue))}>Fill in</button>
         {onAttach && <>
-          <button className="ghost small" onClick={() => file.current?.click()}>Upload a file</button>
+          <button className="ghost small" onClick={() => { picking.current = claimAction('source.import', true); file.current?.click() }}>Upload a file</button>
           <input ref={file} type="file" multiple hidden onChange={e => {
             const files = [...(e.currentTarget.files ?? [])]
             e.currentTarget.value = ''
-            if (files.length) onAttach(files, issueDrafts.supplyFile(issue))
+            if (files.length) onAttach(files, issueDrafts.supplyFile(issue), picking.current)
+            picking.current = undefined
           }} />
         </>}
       </>}

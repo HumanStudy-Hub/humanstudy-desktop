@@ -1,7 +1,7 @@
 import { simulationModel } from '../shared/simulation-run'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { guidePrompts } from './sample-guide-flow'
-import type { AccountStatus, ProjectSnapshot, Settings, TelemetryStatus, WorkspaceContext } from '../preload/types'
+import type { AccountStatus, ProjectEntry, ProjectSnapshot, Settings, TelemetryStatus, WorkspaceContext } from '../preload/types'
 import { Chat, type ChatHandle } from './components/Chat'
 import { Workbench, type WorkbenchHandle, type WorkspaceSnapshot } from './components/Workbench'
 import { labelItems } from './program/labels'
@@ -37,6 +37,19 @@ export type AppCommand = 'pane.toggle' | 'tab.show' | 'files.toggle' | 'settings
 let commandHandler: ((command: AppCommand, arg?: string) => void) | null = null
 export function runCommand(command: AppCommand, arg?: string): void {
   commandHandler?.(command, arg)
+}
+
+/** Files in sources/ (not the private copies of a published study), for the build request. */
+function suppliedFiles(tree: ProjectEntry[]): string[] {
+  const out: string[] = []
+  const walk = (entries: ProjectEntry[] | undefined) => {
+    for (const e of entries ?? []) {
+      if (e.kind === 'dir') { if (e.rel !== 'sources/private') walk(e.children) }
+      else if (e.rel.startsWith('sources/')) out.push(e.rel)
+    }
+  }
+  walk(tree.find(e => e.rel === 'sources')?.children)
+  return out.sort()
 }
 
 export default function App() {
@@ -139,10 +152,11 @@ export default function App() {
   const { startPaperBuild } = session
   useEffect(() => {
     if (!agentReady || !session.id || session.busy || !buildPending) return
-    const materials = project?.build?.materials ?? []
-    const prompt = materials.length ? `${t('build.prompt')}\n\n${t('build.prompt_materials', { files: materials.join(', ') })}` : t('build.prompt')
+    // Supplied files are read from the project itself, so a retry or another device names them too.
+    const materials = suppliedFiles(project?.tree ?? [])
+    const prompt = materials.length ? `${t('build.prompt')}\n\n${t('build.prompt_materials', { files: JSON.stringify(materials) })}` : t('build.prompt')
     void startPaperBuild(prompt).catch(() => undefined)
-  }, [agentReady, session.id, session.busy, buildPending, startPaperBuild, project?.build?.materials])
+  }, [agentReady, session.id, session.busy, buildPending, startPaperBuild, project?.tree])
   useEffect(() => { setSource(null) }, [project?.dir])
   // What the agent is doing, in the chat's own words, for the Simulation tab's live line.
   const agentActivity = useMemo(() => {
@@ -721,7 +735,7 @@ export default function App() {
               onClearSelection={() => setSelected([])}
               onAskSelection={askSelection}
               onPrefill={prefill}
-              onAttachToChat={(files, draft) => { setPane('agent', true); requestAnimationFrame(() => chat.current?.attach(files, draft)) }}
+              onAttachToChat={(files, draft, action) => { setPane('agent', true); requestAnimationFrame(() => chat.current?.attach(files, draft, action)) }}
               onFixProgram={text => { track('program.fix_requested'); prefill(text) }}
               onPick={pick}
               onFold={() => setPane('program', false)}

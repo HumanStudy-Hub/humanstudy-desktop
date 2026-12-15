@@ -226,7 +226,7 @@ export function createPaperBuilds(changed: (dir: string) => void, checkProtocol?
       if (state?.status !== 'pending') return false
       live.add(sessionId)
       lastError.delete(sessionId)
-      save(dir, { status: 'running', phase: 'reading', sessionId, startedAt: Date.now(), requiresPairedDelivery: state.requiresPairedDelivery })
+      save(dir, { status: 'running', phase: 'reading', sessionId, startedAt: Date.now(), requiresPairedDelivery: state.requiresPairedDelivery, ...(state.materials ? { materials: state.materials } : {}) })
       return true
     },
     /** The caller could not send after start() (project or conversation changed): back to pending. */
@@ -234,7 +234,7 @@ export function createPaperBuilds(changed: (dir: string) => void, checkProtocol?
       const state = readPaperBuild(dir)
       if (state?.status !== 'running' || state.sessionId !== sessionId) return
       live.delete(sessionId)
-      save(dir, { status: 'pending', phase: 'reading', requiresPairedDelivery: state.requiresPairedDelivery })
+      save(dir, { status: 'pending', phase: 'reading', requiresPairedDelivery: state.requiresPairedDelivery, ...(state.materials ? { materials: state.materials } : {}) })
     },
     /** The researcher asked to build: again after a failure, or for the first time in a project that has
      *  a paper but no study and was made before automatic builds (those never start on their own). */
@@ -242,7 +242,7 @@ export function createPaperBuilds(changed: (dir: string) => void, checkProtocol?
       const state = read(dir)
       const firstBuild = !state && existsSync(join(dir, 'paper.pdf')) && !existsSync(join(dir, 'program.json'))
       if (checking.has(dir) || (state?.status !== 'error' && !firstBuild)) return false
-      save(dir, { status: 'pending', phase: 'reading', requiresPairedDelivery: state?.requiresPairedDelivery ?? (firstBuild || undefined) })
+      save(dir, { status: 'pending', phase: 'reading', requiresPairedDelivery: state?.requiresPairedDelivery ?? (firstBuild || undefined), ...(state?.materials ? { materials: state.materials } : {}) })
       return true
     },
     /** Sending the build request itself failed. */

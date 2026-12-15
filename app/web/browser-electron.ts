@@ -78,8 +78,8 @@ function upload(file: File): string {
   return path
 }
 /** Several files in one choice (a paper with its supplements); each uploads as it is picked. */
-function pickMany(accept: string, max: number): Promise<string[]> {
-  return new Promise((resolve) => {
+function pickMany(accept: string, max: number, maxBytes: number): Promise<string[]> {
+  return new Promise((resolve, reject) => {
     const input = document.createElement('input')
     input.type = 'file'
     input.multiple = true
@@ -87,7 +87,13 @@ function pickMany(accept: string, max: number): Promise<string[]> {
     input.style.display = 'none'
     let done = false
     const finish = (v: string[]) => { if (done) return; done = true; input.remove(); resolve(v) }
-    input.addEventListener('change', () => finish([...(input.files ?? [])].slice(0, max).map(upload)))
+    input.addEventListener('change', () => {
+      const files = [...(input.files ?? [])]
+      // Refuse before uploading anything, rather than silently dropping a file.
+      if (files.length > max) { done = true; input.remove(); return reject(new Error(`Choose at most ${max} files: the paper and up to ${max - 1} supplements.`)) }
+      if (files.reduce((n, f) => n + f.size, 0) > maxBytes) { done = true; input.remove(); return reject(new Error(`These files together are larger than ${maxBytes >> 20} MB, more than a project can hold. Choose fewer files.`)) }
+      finish(files.map(upload))
+    })
     input.addEventListener('cancel', () => finish([]))
     document.body.appendChild(input)
     input.click()
@@ -251,7 +257,7 @@ window.addEventListener('beforeunload', (e) => { if (unsaved) { e.preventDefault
 export const ipcRenderer = {
   invoke(channel: string, ...args: unknown[]): Promise<unknown> {
     if (channel === 'projects:pickPdf') return pick('application/pdf,.pdf')
-    if (channel === 'projects:pickPapers') return pickMany('.pdf,.docx,.doc,.txt,.md,.rtf,.csv,.xlsx,.xls,.qsf,.json,.zip,.png,.jpg,.jpeg', 21)
+    if (channel === 'projects:pickPapers') return pickMany('.pdf,.docx,.doc,.txt,.md,.rtf,.csv,.xlsx,.xls,.qsf,.json,.zip,.png,.jpg,.jpeg', 21, 400 << 20)
     if (channel === 'projects:pickStudy') return pick('.zip,application/zip')
     // Folder pickers have no web equivalent: projects live in the sandbox's projects folder.
     if (channel === 'project:open' || channel === 'settings:pickProjectsRoot') return Promise.resolve(null)

@@ -35,5 +35,10 @@ test('the build request is recognised in both languages; other text is not', () 
   assert.ok(isBuildRequest('Build the study from paper.pdf now with the build skill. ...'))
   assert.ok(isBuildRequest('现在用 build 技能从 paper.pdf 构建研究。...'))
   assert.ok(!isBuildRequest('Please build the study'))
-  assert.equal(programForProgress({ studies: [] }), null)
+  assert.equal(programForProgress([]), null)
+})
+test('a partial or malformed checkpoint never throws', () => {
+  for (const program of [{ studies: [{ id: 's1' }], nodes: [{ kind: 'design' }, null, 3, { kind: 'background', fields: 'x', studyIds: 'y' }], steps: [null] }, { studies: 'x' }, []]) {
+    assert.doesNotThrow(() => buildSections(programForProgress(program), { status: 'running', phase: 'writing' }))
+  }
 })

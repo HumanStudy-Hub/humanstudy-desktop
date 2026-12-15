@@ -32,8 +32,8 @@ export interface ChatHandle {
   focus(): void
   /** Append @-mentions of project files (relative paths) to the draft and focus the composer. */
   mention(rels: string[]): void
-  /** Import files as attachments of the next message and draft it (an open question's "Upload a file"). */
-  attach(files: File[], draft: string): void
+  /** Import files as attachments of the next message, then draft it (an open question's "Upload a file"). */
+  attach(files: File[], draft: string, action?: ActionRef): void
 }
 
 interface Props {
@@ -131,9 +131,9 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
       setDraft((d) => (d.trim() ? d.replace(/\s*$/, ' ') : '') + refs + ' ')
       focus()
     },
-    attach(files, text) {
-      setDraft(text)
-      void attach(files, claimAction('source.import', false, 'pointer'))
+    attach(files, text, action) {
+      // The draft says the file is attached: it appears only once the import has succeeded.
+      void attach(files, action ?? claimAction('source.import', false, 'pointer')).then(ok => { if (ok) setDraft(current => current.trim() ? appendChatDraft(current, text) : text) })
     },
   }))
 
@@ -190,8 +190,8 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   }
 
   const picking = useRef<ActionRef | null>(null)
-  const attach = async (list: File[], action?: ActionRef) => {
-    if (!list.length) return
+  const attach = async (list: File[], action?: ActionRef): Promise<boolean> => {
+    if (!list.length) return false
     setAttachError('')
     setImporting(list.map((f) => f.name))
     try {
@@ -206,8 +206,10 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         }),
       ])
       focus()
+      return copies.length > 0
     } catch (e) {
       setAttachError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : t('chat.attach_failed'))
+      return false
     } finally {
       setImporting([])
     }
@@ -222,7 +224,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     return selectionContext(selected) + prefix + text
   }
   const submit = () => {
-    if (session.stopping) return
+    if (session.stopping || importing.length) return // a file still being copied in would miss this message
     if(draft.trim().startsWith('!')&&draft.trim().length>1){void session.native({operation:'shell',input:{command:draft.trim().slice(1)}}).catch(()=>undefined);setDraft('');return}
     if(parseSlash(draft)){void native.execute(draft);setDraft('');return}
     const full = compose()
@@ -239,7 +241,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     if(!message.nativeId)return
     try{await session.native({operation:'undo',input:{messageID:message.nativeId}});setDraft(message.parts.filter(p=>p.kind==='text').map(p=>p.text).join('\n'));requestAnimationFrame(()=>input.current?.focus())}catch(error){setAttachError(String(error))}
   },[session.native])
-  const canSend = !session.stopping && (draft.trim().length > 0 || attached.length > 0) && Boolean(session.id)
+  const canSend = !session.stopping && !importing.length && (draft.trim().length > 0 || attached.length > 0) && Boolean(session.id)
   const settingUp = kernel.status != null && kernel.status.state !== 'ready'
   const tools = useMemo(()=>session.messages.filter(m => m.role === 'assistant').at(-1)?.parts.filter((p): p is Extract<Part, { kind: 'tool' }> => p.kind === 'tool') ?? [],[session.messages])
   const activity = useMemo(()=>researchActivity(tools,projectDir),[tools,projectDir])
@@ -257,8 +259,10 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     return roles
   }, [session.messages])
   const lastMessage = session.messages.at(-1)
-  const buildLive = session.busy && lastMessage !== undefined && buildTurns.has(lastMessage.id)
-  const statusLine = buildLive ? (session.stopping ? t('chat.stopping') : session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.status === 'stalled' ? t('activity.stalled') : session.status === 'reconnecting' ? t('activity.reconnecting') : '') : session.stopping ? t('chat.stopping') : session.status==='compacting'?'Organizing conversation context…':session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.busy ? (session.status === 'stalled' ? t('activity.stalled') : session.status === 'recovering' ? t('activity.recovery') : session.status === 'reconnecting' ? t('activity.reconnecting') : runningTool ? '' : t(activity.key, activity.vars)) : session.status === 'aborted' ? '' : session.status
+  // The card stays while the app still checks the saved study after the agent's turn has ended.
+  const buildActive = build?.status === 'running' && Boolean(session.id) && build.sessionId === session.id
+  const buildLive = lastMessage !== undefined && buildTurns.has(lastMessage.id) && (session.busy || buildActive)
+  const statusLine = buildLive ? (session.stopping ? t('chat.stopping') : session.status === 'compacting' ? 'Organizing conversation context…' : session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.status === 'stalled' ? t('activity.stalled') : session.status === 'recovering' ? t('activity.recovery') : session.status === 'reconnecting' ? t('activity.reconnecting') : '') : session.stopping ? t('chat.stopping') : session.status==='compacting'?'Organizing conversation context…':session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.busy ? (session.status === 'stalled' ? t('activity.stalled') : session.status === 'recovering' ? t('activity.recovery') : session.status === 'reconnecting' ? t('activity.reconnecting') : runningTool ? '' : t(activity.key, activity.vars)) : session.status === 'aborted' ? '' : session.status
   const u = session.usage
   const allowanceMsg = allowanceMessage(allowance, 'chat')
   const lastAssistant = session.messages.length ? session.messages[session.messages.length - 1].id : -1
@@ -290,7 +294,7 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         )}
         {session.messages.map((m,i)=>{
           const role=buildTurns.get(m.id)
-          if(role==='request')return <div key={m.id} className="msg user build-request">{t('build.chat_request')}</div>
+          if(role==='request')return <div key={m.id} className="msg user build-request">{t('build.chat_request')}{m.nativeId&&<button className="link native-edit" disabled={session.busy} title="Edit from this turn; later tracked changes are undone" onClick={()=>void editTurn(m)}>Edit / retry</button>}</div>
           if(role==='reply'){
             const next=session.messages[i+1]
             const lastOfTurn=!next||next.role==='user'
@@ -517,12 +521,15 @@ const MessageRow = memo(function MessageRow({message:m,live,files,projectDir,hom
 /** One reply in the paper build: during the build only questions and errors show (the progress card says the
  *  rest); afterwards the final report shows, with the build's steps folded away underneath. */
 const BuildReply = memo(function BuildReply({message:m,live,lastOfTurn,files,projectDir,home,onOpenStudy,onOpenFile,onReply,onAnswer,onReject}:{message:Session['messages'][number];live:boolean;lastOfTurn:boolean;files:ProjectEntry[];projectDir:string;home?:string;onOpenStudy():void;onOpenFile(path:string):void;onReply(id:string,response:PermissionReply):void;onAnswer(id:string,answers:string[][]):Promise<void>;onReject(id:string):Promise<void>}){
-  const needsYou=m.parts.filter(p=>p.kind==='question'||p.kind==='error'||(p.kind==='permission'&&(p.resolved||p.expired)))
+  // What the researcher may need during the build: questions with the text that explains them, errors, failed steps.
+  const asks=new Set<Part>()
+  m.parts.forEach((p,i)=>{if(p.kind==='question'){asks.add(p);const before=m.parts.slice(0,i).reverse().find(x=>x.kind==='text');if(before)asks.add(before)}})
+  const needsYou=m.parts.filter(p=>asks.has(p)||p.kind==='error'||(p.kind==='permission'&&(p.resolved||p.expired))||(p.kind==='tool'&&p.state==='error'))
   const report=!live&&lastOfTurn?m.parts.filter((p):p is Extract<Part,{kind:'text'}>=>p.kind==='text'&&p.text.trim().length>0).at(-1):undefined
   const steps=m.parts.filter(p=>!needsYou.includes(p)&&p!==report)
   if(!needsYou.length&&!report&&(live||!steps.length))return null
   return <div className="msg assistant build-reply">
-    {needsYou.map((p,i)=><PartView key={i} part={p} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
+    {needsYou.map((p,i)=>p.kind==='tool'?<ToolGroup key={i} parts={[p]} live={false} onOpenStudy={onOpenStudy} projectDir={projectDir} home={home}/>:<PartView key={i} part={p} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
     {report&&<div className="part text md-part"><Markdown text={report.text}/></div>}
     {!live&&steps.length>0&&<details className="build-steps-log"><summary className="muted small">{t('build.chat_steps')}</summary>
       {groupParts(steps).map((g,i)=>g.tools?<div key={i}><ToolGroup parts={g.tools} live={false} onOpenStudy={onOpenStudy} projectDir={projectDir} home={home}/><WrittenCards parts={g.tools} files={files} projectDir={projectDir} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile}/></div>:<PartView key={i} part={g.part!} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
@@ -533,7 +540,9 @@ const BuildReply = memo(function BuildReply({message:m,live,lastOfTurn,files,pro
 
 /** The build's progress by the Study document's sections: done, being extracted, still to come. */
 function BuildChatProgress({build,program,waiting}:{build?:PaperBuildState;program?:unknown;waiting:boolean}){
-  const sections=buildSections(programForProgress(program),{status:build?.status??'running',phase:build?.phase??'reading'})
+  let sections:ReturnType<typeof buildSections>
+  try{sections=buildSections(programForProgress(program),{status:build?.status??'running',phase:build?.phase??'reading'})}
+  catch{sections=buildSections(null,{status:'running',phase:build?.phase??'reading'})} // never let a checkpoint break the chat
   const label=(s:{id:string;title:string})=>s.id.startsWith('study:')?s.title:t(`build.section_${s.id}`)
   return <div className="build-chat-progress" role="status" aria-live="polite">
     <strong>{t('build.title')}</strong>

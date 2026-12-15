@@ -110,6 +110,17 @@ export async function listProjects(): Promise<ProjectSummary[]> {
 
 /** Supplementary files that can come with a paper in one import. */
 export const MAX_PAPER_MATERIALS = 20
+/** Together with the paper; a project (study file, cloud copy) holds at most 500 MB. */
+const MAX_IMPORT_BYTES = 400 << 20
+
+/** A file name every platform and the study/cloud transfer accept (study-transfer.ts checkPath). */
+export function portableName(name: string): string {
+  const ext = extname(name).replace(/[^A-Za-z0-9.]/g, '').slice(0, 12)
+  let stem = name.slice(0, name.length - extname(name).length).normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f\\/<>:"|?*]/g, '_').replace(/[. ]+$/, '').trim().slice(0, 120)
+  if (!stem || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(stem)) stem = `file${stem ? '_' + stem : ''}`
+  return stem + ext
+}
 
 export async function createProject(input: { name: string; pdfPath?: string; materials?: string[]; sample?: boolean }): Promise<string> {
   if (input?.sample && input?.pdfPath) {
@@ -124,10 +135,14 @@ export async function createProject(input: { name: string; pdfPath?: string; mat
   if (input?.pdfPath) refuseAppPrivate(resolve(input.pdfPath))
   const pdfReal = input?.pdfPath ? resolve(input.pdfPath) : ''
   const extras = [...new Set(materials.map(m => resolve(m)))].filter(m => m !== pdfReal)
+  let total = input?.pdfPath ? (await stat(pdfReal)).size : 0
   for (const m of extras) {
     refuseAppPrivate(m)
-    if (!(await stat(m)).isFile()) throw new Error(`${basename(m)} is not a file.`)
+    const info = await stat(m)
+    if (!info.isFile()) throw new Error(`${basename(m)} is not a file.`)
+    total += info.size
   }
+  if (total > MAX_IMPORT_BYTES) throw new Error(`These files together are larger than ${MAX_IMPORT_BYTES / (1 << 20)} MB, more than a project can hold. Choose fewer files.`)
   let name = (input?.name ?? '').trim()
   const sample = Boolean(input?.sample)
   if (!name && sample) name = SAMPLE_TITLE
@@ -145,10 +160,13 @@ export async function createProject(input: { name: string; pdfPath?: string; mat
   // Appendix, instructions and other materials chosen with the paper go to sources/, like files attached later.
   const imported: string[] = []
   if (extras.length) await mkdir(join(dir, 'sources'), { recursive: true })
+  const taken = new Set<string>()
   for (const m of extras) {
-    const ext = extname(m), stem = basename(m).slice(0, basename(m).length - ext.length)
-    let name = basename(m)
-    for (let n = 2; existsSync(join(dir, 'sources', name)); n++) name = `${stem} ${n}${ext}`
+    const clean = portableName(basename(m)), ext = extname(clean), stem = clean.slice(0, clean.length - ext.length)
+    let name = clean
+    // Unique ignoring case: Data.csv and data.csv would be one file on macOS and Windows.
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${stem} ${n}${ext}`
+    taken.add(name.toLowerCase())
     await copyFile(m, join(dir, 'sources', name), 1)
     imported.push(`sources/${name}`)
   }

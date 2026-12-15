@@ -37,8 +37,10 @@ references, results tables the text layer loses) with `python .opencode/skills/b
 paper.pdf` (up to 6 page images at a time); open each PNG with the read tool (you can see images) and write
 sourcetext/pages/paper/page-NNN.md in the format at the top of source_pages.py: the page's text, tables as text
 tables, figures described in plain words, every section tagged with where it came from, unreadable parts listed as
-unreadable. Pages of priority `later` (after the references) and `if relevant` (a figure on a clean page) are read
-only when the study needs them (`render --later`, or `render --pages N` for one page). Clean pages need no page
+unreadable. Pages of priority `later` (after the references) are read in the first build too when they are an appendix or
+supplement, because instruments and stimuli often sit there (`render --later`, until it reports none left); `if
+relevant` pages (a figure on a clean page) only when the study needs them (`render --pages N` for one page). Read
+every supplied PDF the same way, each with its own `--source`. Clean pages need no page
 file: their text layer is the archive. Wording that will be quoted word for word (stories, questions, prompts,
 instructions) read from an image gets the tag `image-read verbatim` and needs a second, independent reading: give a
 fresh subagent (the task tool) only the PNG path and the section titles, never your transcription, and save its

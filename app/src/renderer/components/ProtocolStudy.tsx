@@ -22,7 +22,7 @@ async function previewRevision(text: string, html: string): Promise<string | nul
   } catch { return null }
 }
 
-export function ProtocolStudy({ text, preview, program, problems = [], previewRequest = 0, preparingPreview = false, onSource, onAsk, onAttach }: { text: string; preview?: ProjectEntry; program?: HumanProgram | null; problems?: string[]; previewRequest?: number; preparingPreview?: boolean; onSource(ref: SourceRef): void; onAsk?(text: string): void; onAttach?(files: File[], draft: string): void }) {
+export function ProtocolStudy({ text, preview, program, problems = [], previewRequest = 0, preparingPreview = false, onSource, onAsk, onAttach }: { text: string; preview?: ProjectEntry; program?: HumanProgram | null; problems?: string[]; previewRequest?: number; preparingPreview?: boolean; onSource(ref: SourceRef): void; onAsk?(text: string): void; onAttach?(files: File[], draft: string, action?: import('../../preload/types').ActionRef): void }) {
   const previewSection = useRef<HTMLDetailsElement>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [about, setAbout] = useState(false)

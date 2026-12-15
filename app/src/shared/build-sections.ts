@@ -15,26 +15,30 @@ const OVERVIEW: { id: string; title: string; kinds: string[] }[] = [
 
 const meaningful = (v: unknown): boolean => typeof v === 'string' ? v.trim().length > 0 : Array.isArray(v) ? v.length > 0 : v !== null && v !== undefined && (typeof v !== 'object' || Object.keys(v).length > 0)
 /** A node counts once it says something, or marks a field missing (a recorded gap is extracted too). */
-const said = (n: ProgramNode) => meaningful(n.summary) || meaningful(n.description) || n.fields.some(f => f.state === 'missing' || meaningful(f.value))
+const list = <T>(v: unknown): T[] => Array.isArray(v) ? v.filter(x => x && typeof x === 'object') as T[] : []
+const said = (n: ProgramNode) => meaningful(n.summary) || meaningful(n.description) || list<ProgramNode['fields'][number]>(n.fields).some(f => f.state === 'missing' || meaningful(f.value))
+const studyIdsOf = (n: { studyIds?: unknown }): string[] => Array.isArray(n.studyIds) ? n.studyIds.filter((id): id is string => typeof id === 'string') : []
 
 /** The project's program as loaded (untyped), when it has the shape these sections read. */
 export function programForProgress(value: unknown): HumanProgram | null {
   const p = value as Partial<HumanProgram> | null
-  return p && typeof p === 'object' && Array.isArray(p.studies) && Array.isArray(p.nodes) && Array.isArray(p.steps) ? p as HumanProgram : null
+  return p && typeof p === 'object' && !Array.isArray(p) ? p as HumanProgram : null
 }
 
 export function buildSections(program: HumanProgram | null | undefined, stage: BuildStage): BuildSection[] {
   const out: { id: string; title: string; done: boolean; detail?: { done: number; total: number } }[] = []
-  const studies = program?.studies ?? []
+  // A checkpoint saved mid-build may be partial or malformed: read only what has the expected shape.
+  const studies = list<HumanProgram['studies'][number]>(program?.studies).filter(s => typeof s.id === 'string')
+  const steps = list<HumanProgram['steps'][number]>(program?.steps)
   out.push({ id: 'reading', title: 'Reading the paper', done: studies.length > 0 || stage.phase !== 'reading' })
-  const nodes = program?.nodes ?? []
+  const nodes = list<ProgramNode>(program?.nodes).filter(n => typeof n.kind === 'string')
   for (const group of OVERVIEW) out.push({ id: group.id, title: group.title, done: nodes.some(n => group.kinds.includes(n.kind) && said(n)) })
   for (const study of studies) {
     const areas = Object.entries(study.type === 'analysis' ? policy.analysis : policy.empirical)
-    const mine = nodes.filter(n => !n.studyIds.length || n.studyIds.includes(study.id))
-    const covered = areas.filter(([area, kinds]) => (area === 'procedure' && program!.steps.some(s => s.studyId === study.id)) ||
+    const mine = nodes.filter(n => { const ids = studyIdsOf(n); return !ids.length || ids.includes(study.id) })
+    const covered = areas.filter(([area, kinds]) => (area === 'procedure' && steps.some(s => s.studyId === study.id)) ||
       mine.some(n => kinds.includes(n.kind) && said(n))).length
-    out.push({ id: `study:${study.id}`, title: study.title || study.id, done: covered === areas.length, detail: { done: covered, total: areas.length } })
+    out.push({ id: `study:${study.id}`, title: typeof study.title === 'string' && study.title ? study.title : study.id, done: covered === areas.length, detail: { done: covered, total: areas.length } })
   }
   const finished = stage.status === 'complete'
   out.push({ id: 'checking', title: 'Checking the study', done: finished })
