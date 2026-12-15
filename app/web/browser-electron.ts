@@ -66,19 +66,20 @@ const UPLOAD_LIMIT = 200 << 20
 // The picked file behind each staged path, so a call that names a failed upload can send it again.
 const pickedFiles = new Map<string, File>()
 /** A staging name the upload route accepts: no leading dot, at most 200 UTF-8 bytes, extension kept. */
-function stagingName(raw: string): string {
+function stagingName(raw: string, id: string): string {
   let name = raw.replace(/[/\\]/g, '_').replace(/^\./, 'file.') || 'file'
   const dot = name.lastIndexOf('.'), ext = dot > 0 && name.length - dot <= 13 ? name.slice(dot) : ''
   let stem = ext ? name.slice(0, dot) : name
   const bytes = (s: string) => [...s].reduce((n, c) => { const u = c.codePointAt(0)!; return n + (u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4) }, 0)
-  while (bytes(stem + ext) > 200) stem = [...stem].slice(0, -1).join('')
+  // A shortened name keeps a mark of its upload, so two long names never look the same in the paper picker.
+  if (bytes(stem + ext) > 200) { while (bytes(stem + ext) > 192) stem = [...stem].slice(0, -1).join(''); stem += '~' + id.slice(0, 6) }
   name = (stem || 'file') + ext
   return name
 }
 function upload(file: File, again?: { id: string; path: string }): string {
   const id = again?.id ?? crypto.randomUUID()
   // The staging route refuses names that start with a dot; the project copy gets its portable name later.
-  const name = stagingName(file.name)
+  const name = stagingName(file.name, id)
   const path = again?.path ?? [config.uploads, id, name].join(config.sep)
   pickedFiles.set(path, file)
   failedUploads.delete(path)
