@@ -41,8 +41,8 @@ export function writePaperBuild(dir: string, state: PaperBuildState): void {
 }
 
 /** Mark a freshly imported paper for its automatic first build. */
-export function pendingPaperBuild(dir: string, requiresPairedDelivery?: boolean): void {
-  writePaperBuild(dir, { status: 'pending', phase: 'reading', requiresPairedDelivery })
+export function pendingPaperBuild(dir: string, requiresPairedDelivery?: boolean, materials?: string[]): void {
+  writePaperBuild(dir, { status: 'pending', phase: 'reading', requiresPairedDelivery, ...(materials?.length ? { materials } : {}) })
 }
 
 

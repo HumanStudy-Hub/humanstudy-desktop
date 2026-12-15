@@ -138,8 +138,11 @@ export default function App() {
   const buildPending = Boolean(project?.pdf && project.build?.status === 'pending')
   const { startPaperBuild } = session
   useEffect(() => {
-    if (agentReady && session.id && !session.busy && buildPending) void startPaperBuild(t('build.prompt')).catch(() => undefined)
-  }, [agentReady, session.id, session.busy, buildPending, startPaperBuild])
+    if (!agentReady || !session.id || session.busy || !buildPending) return
+    const materials = project?.build?.materials ?? []
+    const prompt = materials.length ? `${t('build.prompt')}\n\n${t('build.prompt_materials', { files: materials.join(', ') })}` : t('build.prompt')
+    void startPaperBuild(prompt).catch(() => undefined)
+  }, [agentReady, session.id, session.busy, buildPending, startPaperBuild, project?.build?.materials])
   useEffect(() => { setSource(null) }, [project?.dir])
   // What the agent is doing, in the chat's own words, for the Simulation tab's live line.
   const agentActivity = useMemo(() => {
@@ -666,6 +669,8 @@ export default function App() {
                 kernel={kernel}
                 onOpenStudy={openStudy}
                 onOpenFile={openFile}
+                build={project.build}
+                program={project.program}
               />
             </>
           ) : (
@@ -716,6 +721,7 @@ export default function App() {
               onClearSelection={() => setSelected([])}
               onAskSelection={askSelection}
               onPrefill={prefill}
+              onAttachToChat={(files, draft) => { setPane('agent', true); requestAnimationFrame(() => chat.current?.attach(files, draft)) }}
               onFixProgram={text => { track('program.fix_requested'); prefill(text) }}
               onPick={pick}
               onFold={() => setPane('program', false)}

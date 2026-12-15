@@ -77,6 +77,22 @@ function upload(file: File): string {
   void p.finally(() => uploads.delete(path)).catch(() => undefined)
   return path
 }
+/** Several files in one choice (a paper with its supplements); each uploads as it is picked. */
+function pickMany(accept: string, max: number): Promise<string[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.multiple = true
+    input.accept = accept
+    input.style.display = 'none'
+    let done = false
+    const finish = (v: string[]) => { if (done) return; done = true; input.remove(); resolve(v) }
+    input.addEventListener('change', () => finish([...(input.files ?? [])].slice(0, max).map(upload)))
+    input.addEventListener('cancel', () => finish([]))
+    document.body.appendChild(input)
+    input.click()
+  })
+}
 function pick(accept: string): Promise<string | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
@@ -235,6 +251,7 @@ window.addEventListener('beforeunload', (e) => { if (unsaved) { e.preventDefault
 export const ipcRenderer = {
   invoke(channel: string, ...args: unknown[]): Promise<unknown> {
     if (channel === 'projects:pickPdf') return pick('application/pdf,.pdf')
+    if (channel === 'projects:pickPapers') return pickMany('.pdf,.docx,.doc,.txt,.md,.rtf,.csv,.xlsx,.xls,.qsf,.json,.zip,.png,.jpg,.jpeg', 21)
     if (channel === 'projects:pickStudy') return pick('.zip,application/zip')
     // Folder pickers have no web equivalent: projects live in the sandbox's projects folder.
     if (channel === 'project:open' || channel === 'settings:pickProjectsRoot') return Promise.resolve(null)

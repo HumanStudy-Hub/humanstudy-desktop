@@ -197,6 +197,8 @@ export interface PaperBuildState {
   validationRoute?: 'program' | 'protocol'
   /** When the build started (epoch ms), so the Study view can say how long it has run. */
   startedAt?: number
+  /** Supplementary files imported with the paper (project-relative, under sources/), read in the same build. */
+  materials?: string[]
 }
 
 export interface ProjectSnapshot {
@@ -494,8 +496,10 @@ export interface HumanStudyApi {
   projects: {
     list(): Promise<ProjectSummary[]>
     /** Creates a project folder (copying the PDF to paper.pdf when given) and returns its dir. */
-    create(input: { name: string; pdfPath?: string; sample?: boolean }, action?: ActionRef): Promise<string>
+    create(input: { name: string; pdfPath?: string; materials?: string[]; sample?: boolean }, action?: ActionRef): Promise<string>
     pickPdf(): Promise<string | null>
+    /** The paper and any supplementary files, chosen together (several files allowed). */
+    pickPapers(): Promise<string[]>
     rename(dir: string, name: string): Promise<string>
     /** Moves the project folder to the Trash. */
     trash(dir: string): Promise<void>

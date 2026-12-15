@@ -573,6 +573,10 @@ button.person:hover { border-color: var(--accent); }
 }
 .consent-dialog h2 { font-family: var(--font-serif); font-size: 1.25rem; font-weight: 500; margin: 0 0 12px; }
 .consent-dialog .row-end { margin-top: 14px; }
+.paper-choice-list { border: 0; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; max-height: 50vh; overflow: auto; }
+.paper-choice-list label { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; }
+.paper-choice-list label:hover { background: var(--hover, rgba(0, 0, 0, 0.04)); }
+.paper-choice-list span:nth-of-type(1) { overflow-wrap: anywhere; }
 /* study transfer: "Download this study" and the notice while a downloaded study opens (StudyTransfer.tsx) */
 .transfer-dialog { width: min(480px, 100%); }
 .transfer-text { font-size: 13px; line-height: 1.55; margin: 0 0 12px; }
@@ -993,3 +997,15 @@ pre.diff { margin: 4px 0 0; padding: 8px 0; background: var(--bg-sunk); border-r
 .permission-requests { flex-shrink: 0; max-height: 35vh; overflow: auto; padding: 0 12px; }
 /* Chat pane width handle: overlays the pane border so the hairline stays single. */
 .pane-separator { flex: 0 0 7px; margin: 0 -4px 0 -3px; z-index: 2; background: transparent; }
+
+/* The paper build in the chat: a progress card instead of its instructions and steps. */
+.msg.user.build-request { font-style: italic; }
+.build-chat-progress { border: 1px solid var(--border, rgba(0, 0, 0, 0.12)); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+.build-chat-progress ol { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.build-chat-progress li { display: flex; justify-content: space-between; gap: 12px; padding-left: 18px; position: relative; }
+.build-chat-progress li::before { content: '○'; position: absolute; left: 0; opacity: 0.5; }
+.build-chat-progress li.done::before { content: '✓'; opacity: 1; }
+.build-chat-progress li.current { font-weight: 600; }
+.build-chat-progress li.current::before { content: '●'; opacity: 1; }
+.build-chat-progress li.todo { opacity: 0.6; }
+.build-steps-log { margin-top: 6px; }

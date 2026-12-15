@@ -5,7 +5,8 @@ import { parseSlash } from '../native-commands'
 import { QuestionCard } from './Question'
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import type { Part, Session } from '../useSession'
-import type { AccountStatus, Allowance, PermissionReply, ProjectEntry } from '../../preload/types'
+import type { AccountStatus, Allowance, PaperBuildState, PermissionReply, ProjectEntry } from '../../preload/types'
+import { buildSections, isBuildRequest, programForProgress } from '../../shared/build-sections'
 import { selectionContext, type SelectedItem } from '../program/labels'
 import type { SettingsSection } from './SettingsDialog'
 import { Markdown, copyText } from './Markdown'
@@ -31,6 +32,8 @@ export interface ChatHandle {
   focus(): void
   /** Append @-mentions of project files (relative paths) to the draft and focus the composer. */
   mention(rels: string[]): void
+  /** Import files as attachments of the next message and draft it (an open question's "Upload a file"). */
+  attach(files: File[], draft: string): void
 }
 
 interface Props {
@@ -57,6 +60,9 @@ interface Props {
   onOpenStudy(): void
   /** Open a project file (absolute path) in the right pane. */
   onOpenFile(path: string): void
+  /** The project's paper build and its program as saved so far: the chat shows the build as progress. */
+  build?: PaperBuildState
+  program?: unknown
 }
 
 /** Subsequence match on the path; names score higher than folders, prefixes higher still. */
@@ -81,7 +87,7 @@ const flatFiles = (tree: ProjectEntry[]): ProjectEntry[] =>
 
 const MENTION = /(^|\s)@([^\s@]*)$/
 
-export function Chat({ ref, session, selected, onClearSelection, account, onSettings, agreement, onReview, projectDir, tree, model, busyEnter, onModel, kernel, onOpenStudy, onOpenFile, devModels, ownKey }: Props) {
+export function Chat({ ref, session, selected, onClearSelection, account, onSettings, agreement, onReview, projectDir, tree, model, busyEnter, onModel, kernel, onOpenStudy, onOpenFile, devModels, ownKey, build, program }: Props) {
   const [draft, setDraft] = useState('')
   const native = useNativeControls(session,()=>onSettings('general'),devModels || Boolean(ownKey))
   const [commandPick,setCommandPick] = useState(0)
@@ -124,6 +130,10 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
       const refs = rels.map((r) => '@' + r).join(' ')
       setDraft((d) => (d.trim() ? d.replace(/\s*$/, ' ') : '') + refs + ' ')
       focus()
+    },
+    attach(files, text) {
+      setDraft(text)
+      void attach(files, claimAction('source.import', false, 'pointer'))
     },
   }))
 
@@ -234,7 +244,21 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
   const tools = useMemo(()=>session.messages.filter(m => m.role === 'assistant').at(-1)?.parts.filter((p): p is Extract<Part, { kind: 'tool' }> => p.kind === 'tool') ?? [],[session.messages])
   const activity = useMemo(()=>researchActivity(tools,projectDir),[tools,projectDir])
   const runningTool = tools.some(p => p.state === 'pending' || p.state === 'running')
-  const statusLine = session.stopping ? t('chat.stopping') : session.status==='compacting'?'Organizing conversation context…':session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.busy ? (session.status === 'stalled' ? t('activity.stalled') : session.status === 'recovering' ? t('activity.recovery') : session.status === 'reconnecting' ? t('activity.reconnecting') : runningTool ? '' : t(activity.key, activity.vars)) : session.status === 'aborted' ? '' : session.status
+  // The automatic paper build: its request and replies show as a progress card, not as instructions and steps.
+  const buildTurns = useMemo(() => {
+    const roles = new Map<number, 'request' | 'reply'>()
+    let inBuild = false
+    for (const m of session.messages) {
+      if (m.role === 'user') {
+        inBuild = m.parts.some(p => p.kind === 'text' && isBuildRequest(p.text))
+        if (inBuild) roles.set(m.id, 'request')
+      } else if (inBuild) roles.set(m.id, 'reply')
+    }
+    return roles
+  }, [session.messages])
+  const lastMessage = session.messages.at(-1)
+  const buildLive = session.busy && lastMessage !== undefined && buildTurns.has(lastMessage.id)
+  const statusLine = buildLive ? (session.stopping ? t('chat.stopping') : session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.status === 'stalled' ? t('activity.stalled') : session.status === 'reconnecting' ? t('activity.reconnecting') : '') : session.stopping ? t('chat.stopping') : session.status==='compacting'?'Organizing conversation context…':session.waitingForQuestion ? t('question.waiting') : session.waitingForPermission ? t('chat.waiting_perm') : session.busy ? (session.status === 'stalled' ? t('activity.stalled') : session.status === 'recovering' ? t('activity.recovery') : session.status === 'reconnecting' ? t('activity.reconnecting') : runningTool ? '' : t(activity.key, activity.vars)) : session.status === 'aborted' ? '' : session.status
   const u = session.usage
   const allowanceMsg = allowanceMessage(allowance, 'chat')
   const lastAssistant = session.messages.length ? session.messages[session.messages.length - 1].id : -1
@@ -264,7 +288,17 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
         {session.resumedWithContext && session.messages.length > 0 && (
           <p className="resumed-note small muted">{t('chat.resumed')}</p>
         )}
-        {session.messages.map(m=><MessageRow key={m.id} message={m} live={session.busy&&m.id===lastAssistant} files={files} projectDir={projectDir} home={home} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile} onReply={session.reply} onAnswer={session.answerQuestion} onReject={session.rejectQuestion} timestamps={native.timestamps} editable={!session.busy} onEdit={editTurn}/>)}
+        {session.messages.map((m,i)=>{
+          const role=buildTurns.get(m.id)
+          if(role==='request')return <div key={m.id} className="msg user build-request">{t('build.chat_request')}</div>
+          if(role==='reply'){
+            const next=session.messages[i+1]
+            const lastOfTurn=!next||next.role==='user'
+            return <BuildReply key={m.id} message={m} live={session.busy&&m.id===lastAssistant} lastOfTurn={lastOfTurn} files={files} projectDir={projectDir} home={home} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile} onReply={session.reply} onAnswer={session.answerQuestion} onReject={session.rejectQuestion}/>
+          }
+          return <MessageRow key={m.id} message={m} live={session.busy&&m.id===lastAssistant} files={files} projectDir={projectDir} home={home} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile} onReply={session.reply} onAnswer={session.answerQuestion} onReject={session.rejectQuestion} timestamps={native.timestamps} editable={!session.busy} onEdit={editTurn}/>
+        })}
+        {buildLive && <BuildChatProgress build={build} program={program} waiting={session.waitingForQuestion || session.waitingForPermission}/>}
         {session.error && <div className="part error">{t('chat.unavailable', { error: session.error })}</div>}
         {statusLine && (
           <div className="status">
@@ -479,6 +513,37 @@ const MessageRow = memo(function MessageRow({message:m,live,files,projectDir,hom
     {m.role==='user'&&m.nativeId&&<button className="link native-edit" disabled={!editable} title="Edit from this turn; later tracked changes are undone" onClick={()=>onEdit(m)}>Edit / retry</button>}
   </div>
 })
+
+/** One reply in the paper build: during the build only questions and errors show (the progress card says the
+ *  rest); afterwards the final report shows, with the build's steps folded away underneath. */
+const BuildReply = memo(function BuildReply({message:m,live,lastOfTurn,files,projectDir,home,onOpenStudy,onOpenFile,onReply,onAnswer,onReject}:{message:Session['messages'][number];live:boolean;lastOfTurn:boolean;files:ProjectEntry[];projectDir:string;home?:string;onOpenStudy():void;onOpenFile(path:string):void;onReply(id:string,response:PermissionReply):void;onAnswer(id:string,answers:string[][]):Promise<void>;onReject(id:string):Promise<void>}){
+  const needsYou=m.parts.filter(p=>p.kind==='question'||p.kind==='error'||(p.kind==='permission'&&(p.resolved||p.expired)))
+  const report=!live&&lastOfTurn?m.parts.filter((p):p is Extract<Part,{kind:'text'}>=>p.kind==='text'&&p.text.trim().length>0).at(-1):undefined
+  const steps=m.parts.filter(p=>!needsYou.includes(p)&&p!==report)
+  if(!needsYou.length&&!report&&(live||!steps.length))return null
+  return <div className="msg assistant build-reply">
+    {needsYou.map((p,i)=><PartView key={i} part={p} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
+    {report&&<div className="part text md-part"><Markdown text={report.text}/></div>}
+    {!live&&steps.length>0&&<details className="build-steps-log"><summary className="muted small">{t('build.chat_steps')}</summary>
+      {groupParts(steps).map((g,i)=>g.tools?<div key={i}><ToolGroup parts={g.tools} live={false} onOpenStudy={onOpenStudy} projectDir={projectDir} home={home}/><WrittenCards parts={g.tools} files={files} projectDir={projectDir} onOpenStudy={onOpenStudy} onOpenFile={onOpenFile}/></div>:<PartView key={i} part={g.part!} role="assistant" onReply={onReply} onAnswer={onAnswer} onReject={onReject}/>)}
+    </details>}
+    {report&&<CopyMessage message={[report]}/>}
+  </div>
+})
+
+/** The build's progress by the Study document's sections: done, being extracted, still to come. */
+function BuildChatProgress({build,program,waiting}:{build?:PaperBuildState;program?:unknown;waiting:boolean}){
+  const sections=buildSections(programForProgress(program),{status:build?.status??'running',phase:build?.phase??'reading'})
+  const label=(s:{id:string;title:string})=>s.id.startsWith('study:')?s.title:t(`build.section_${s.id}`)
+  return <div className="build-chat-progress" role="status" aria-live="polite">
+    <strong>{t('build.title')}</strong>
+    <ol>{sections.map(s=><li key={s.id} className={s.state} aria-current={s.state==='current'?'step':undefined}>
+      <span>{label(s)}</span>
+      <span className="muted small">{s.state==='done'?t('build.section_done'):s.state==='current'?t('build.section_current'):''}{s.detail&&s.state!=='done'?` · ${s.detail.done}/${s.detail.total}`:''}</span>
+    </li>)}</ol>
+    {waiting&&<p className="small">{t('build.chat_waiting')}</p>}
+  </div>
+}
 
 function QueuedItem({ text, onEdit, onRemove }: { text: string; onEdit(t: string): void; onRemove(): void }) {
   const [editing, setEditing] = useState(false)

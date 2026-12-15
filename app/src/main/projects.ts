@@ -2,7 +2,7 @@ import { app, shell } from 'electron'
 import { refuseAppPrivate } from './app-private'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pendingPaperBuild } from './paper-build'
 import { installPack } from './pack'
 import { installSampleAssets, SAMPLE_TITLE } from './sample-project'
@@ -108,13 +108,26 @@ export async function listProjects(): Promise<ProjectSummary[]> {
   return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
-export async function createProject(input: { name: string; pdfPath?: string; sample?: boolean }): Promise<string> {
+/** Supplementary files that can come with a paper in one import. */
+export const MAX_PAPER_MATERIALS = 20
+
+export async function createProject(input: { name: string; pdfPath?: string; materials?: string[]; sample?: boolean }): Promise<string> {
   if (input?.sample && input?.pdfPath) {
     throw new Error('Cannot create a sample project and import a PDF in the same operation; choose one source paper.')
   }
+  const materials = input?.materials ?? []
+  if (!Array.isArray(materials) || materials.length > MAX_PAPER_MATERIALS || materials.some(m => typeof m !== 'string' || !m))
+    throw new Error(`Choose at most ${MAX_PAPER_MATERIALS} supplementary files.`)
+  if (materials.length && !input?.pdfPath) throw new Error('Supplementary files need the paper itself: choose which file is the paper.')
   const root = ensureProjectsRoot()
   // Never a file from the app's private stores (another account's research data, keys, settings), before any folder is made.
   if (input?.pdfPath) refuseAppPrivate(resolve(input.pdfPath))
+  const pdfReal = input?.pdfPath ? resolve(input.pdfPath) : ''
+  const extras = [...new Set(materials.map(m => resolve(m)))].filter(m => m !== pdfReal)
+  for (const m of extras) {
+    refuseAppPrivate(m)
+    if (!(await stat(m)).isFile()) throw new Error(`${basename(m)} is not a file.`)
+  }
   let name = (input?.name ?? '').trim()
   const sample = Boolean(input?.sample)
   if (!name && sample) name = SAMPLE_TITLE
@@ -129,6 +142,16 @@ export async function createProject(input: { name: string; pdfPath?: string; sam
   await mkdir(join(dir, 'exports'), { recursive: true })
   await mkdir(join(dir, '.humanstudy'), { recursive: true })
   if (input?.pdfPath) await copyFile(resolve(input.pdfPath), join(dir, 'paper.pdf'), 1) // COPYFILE_EXCL (checked above)
+  // Appendix, instructions and other materials chosen with the paper go to sources/, like files attached later.
+  const imported: string[] = []
+  if (extras.length) await mkdir(join(dir, 'sources'), { recursive: true })
+  for (const m of extras) {
+    const ext = extname(m), stem = basename(m).slice(0, basename(m).length - ext.length)
+    let name = basename(m)
+    for (let n = 2; existsSync(join(dir, 'sources', name)); n++) name = `${stem} ${n}${ext}`
+    await copyFile(m, join(dir, 'sources', name), 1)
+    imported.push(`sources/${name}`)
+  }
   if (sample) {
     const sourceDir = app.isPackaged
       ? join(process.resourcesPath, 'sample')
@@ -136,7 +159,7 @@ export async function createProject(input: { name: string; pdfPath?: string; sam
     await installSampleAssets(sourceDir, dir)
   }
   await installPack(dir)
-  if (input?.pdfPath) pendingPaperBuild(dir, true)
+  if (input?.pdfPath) pendingPaperBuild(dir, true, imported)
   await writeFile(join(dir, MARKER), JSON.stringify({ format: 1, createdAt: new Date().toISOString() }, null, 2) + '\n')
   return dir
 }

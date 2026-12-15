@@ -687,6 +687,7 @@ def intentional(harm: float, help_: float) -> float:
         return dir
       },
       pickPdf: async () => '/preview/paper.pdf',
+      pickPapers: async () => ['/preview/paper.pdf'],
       rename: async (dir, name) => {
         const p = projects.find((x) => x.dir === dir)
         if (p) {

@@ -20,7 +20,7 @@ import {
   isAllowedExternal,
   setCommunityCacheDir,
 } from './community'
-import { createProject, isInside, isProject, isWithin, listProjects, renameProject, trashProject } from './projects'
+import { createProject, isInside, isProject, isWithin, listProjects, MAX_PAPER_MATERIALS, renameProject, trashProject } from './projects'
 import { exportStudy, importStudy, includesChat, PACKAGE_SUFFIX, packageName, previewExport, sweepImports, TransferError } from './study-transfer'
 import { createProjectSync, sweepSyncTemps, type PendingDelete, type SyncEngine } from './project-sync'
 import { createCloud } from './project-sync-cloud'
@@ -790,12 +790,12 @@ app.whenReady().then(() => {
       throw err
     }
   })
-  ipcMain.handle('projects:create', async (_e, input: { name: string; pdfPath?: string; sample?: boolean }, action?: unknown) => {
+  ipcMain.handle('projects:create', async (_e, input: { name: string; pdfPath?: string; materials?: string[]; sample?: boolean }, action?: unknown) => {
     const ref = actionRef(action)
     const dir = await createProject(input)
     await projectSync?.claim(dir) // made while signed in: this account's, never uploaded to another
     telemetry.noteProjectCreated(dir, ref)
-    telemetry.track('project.created', { metadata: { sample: Boolean(input?.sample), withPaper: Boolean(input?.pdfPath) }, ...(ref ? { action: ref } : {}) }, dir)
+    telemetry.track('project.created', { metadata: { sample: Boolean(input?.sample), withPaper: Boolean(input?.pdfPath), materials: Array.isArray(input?.materials) ? input.materials.length : 0 }, ...(ref ? { action: ref } : {}) }, dir)
     return dir
   })
   ipcMain.handle('projects:pickPdf', async () => {
@@ -807,6 +807,17 @@ app.whenReady().then(() => {
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     return r.canceled ? null : (r.filePaths[0] ?? null)
+  })
+  // The paper with its appendix, instructions or other materials in one choice; the renderer asks which is the paper.
+  ipcMain.handle('projects:pickPapers', async () => {
+    const win = BrowserWindow.getFocusedWindow()
+    const opts = {
+      title: 'Choose the paper and any supplementary files',
+      properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>,
+      filters: [{ name: 'Papers and materials', extensions: ['pdf', 'docx', 'doc', 'txt', 'md', 'rtf', 'csv', 'xlsx', 'xls', 'qsf', 'json', 'zip', 'png', 'jpg', 'jpeg'] }, { name: 'All files', extensions: ['*'] }],
+    }
+    const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    return r.canceled ? [] : r.filePaths.slice(0, MAX_PAPER_MATERIALS + 1)
   })
   ipcMain.handle('projects:rename', async (_e, dir: string, name: string) => {
     const from = resolve(dir)

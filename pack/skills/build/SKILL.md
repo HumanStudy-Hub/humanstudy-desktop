@@ -12,8 +12,9 @@ A new study's deliverable is a complete **program.json** (Human Program v2, scho
 a study card **study.json**, and a current offline **artifacts/preview.html**. Program describes the research;
 protocol is the only executable definition. Do not create a duplicate execution graph or Python package.
 For a new paired draft set `protocol.meta.delivery` to `research-program-v1`; the app checks the pair and view.
-First make the complete research document readable across all studies. Do not spend many rounds building
-all experiments before the user asks to run one. A not-yet-prepared scope remains explicitly non-runnable,
+First make the complete research document readable across all studies: read every page of every source
+and extract every study in the first build, without stopping to ask whether to continue. Preparing runnable
+experiments is what waits: do not spend many rounds building all experiments before the user asks to run one. A not-yet-prepared scope remains explicitly non-runnable,
 with that reason distinguished from unavailable source material. Previously prepared scopes remain intact. Existing legacy projects stay unchanged unless migration
 is explicitly requested; their old procedure is in LEGACY.md. Never relabel an old program as a protocol.
 
@@ -170,5 +171,6 @@ Other artifacts are optional and query-driven, never a prerequisite to inspectin
 
 Stop the initial build when the scholarly program is complete, the protocol is structurally valid, every identified study is included or explicitly not prepared/blocked,
 sources/citations and missing items are saved, and the participant preview is prepared. Say plainly what is
-ready, what is missing and which analyses are outside scope. A current experiment preview does not replace the research overview. Do not claim a human replication or independent
+ready, what is missing and which analyses are outside scope. Open questions are program issues (AGENTS.md "Open
+questions"): in chat, give their number by kind and point to the Study document instead of listing them. A current experiment preview does not replace the research overview. Do not claim a human replication or independent
 review. Do not run a paid simulation, download private sources, or publish a study as part of a build.

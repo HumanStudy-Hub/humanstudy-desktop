@@ -3,6 +3,7 @@ import type { HumanProgram, ProgramEvidence, ProgramField, ProgramNode, ProgramS
 import { programText } from '../../shared/human-program'
 import { prepareExperimentPrompt, scholarlyArmIds, scholarlyProblems, scholarlyProfile } from '../../shared/scholarly-program'
 import type { SourceRef } from '../../shared/program-view'
+import { IssueCard, IssueSummary, jumpToIssue } from './ResearchIssues'
 import './research-overview.css'
 
 const overviewGroups = [
@@ -22,7 +23,7 @@ const detailGroups = [
 
 type ProtocolArm = { id: string; runnable?: boolean; why?: string }
 
-export function ResearchOverview({ program, text, problems: documentProblems = [], onSource, onAsk }: { program: HumanProgram; text: string; problems?: string[]; onSource(ref: SourceRef): void; onAsk?(text: string): void }) {
+export function ResearchOverview({ program, text, problems: documentProblems = [], onSource, onAsk, onAttach }: { program: HumanProgram; text: string; problems?: string[]; onSource(ref: SourceRef): void; onAsk?(text: string): void; onAttach?(files: File[], draft: string): void }) {
   const anchorPrefix = useId()
   const protocol = useMemo(() => {
     try { return JSON.parse(text) } catch { return null }
@@ -154,6 +155,15 @@ export function ResearchOverview({ program, text, problems: documentProblems = [
     </ul>
   </details>
 
+  // Open questions: each in its experiment's section (paper-wide ones under the overview), listed at the top.
+  const issues = (Array.isArray(program.issues) ? program.issues : []).map((issue, index) => ({ issue, id: `${anchorPrefix}-issue-${index}`, studyId: issue.studyId && studiesById.has(issue.studyId) ? issue.studyId : null }))
+  const drawIssues = (studyId: string | null) => {
+    const mine = issues.filter(entry => entry.studyId === studyId)
+    return mine.length > 0 && <div className="research-issue-list">
+      {mine.map(({ issue, id }) => <IssueCard key={id} id={id} issue={issue} program={program} sources={drawSources(Array.isArray(issue.evidenceIds) ? issue.evidenceIds : [])} onAsk={onAsk} onAttach={onAttach} />)}
+    </div>
+  }
+
   const arms: ProtocolArm[] = Array.isArray(protocol?.arms) ? protocol.arms.filter((arm: ProtocolArm | null) => typeof arm?.id === 'string') : []
 
   const overviewLinks = overviewGroups.flatMap((group, index) =>
@@ -189,8 +199,10 @@ export function ResearchOverview({ program, text, problems: documentProblems = [
         {program.source.authors && <p className="muted research-citation">{program.source.authors}</p>}
         {!bound && <p className="research-notice" role="status">Research notes are readable, but have not been checked against this experiment.</p>}
         {problems.length > 0 && <details className="research-notice"><summary>Research notes need checking</summary><ul>{problems.map(problem => <li key={problem}>{problem}</li>)}</ul></details>}
-        {paperNodes.some(node => overviewKinds.has(node.kind)) && <section className="research-experiments">
+        <IssueSummary issues={issues} anchor={anchorPrefix} onJump={jumpToIssue} />
+        {(paperNodes.some(node => overviewKinds.has(node.kind)) || issues.some(entry => entry.studyId === null)) && <section className="research-experiments">
           <h2>Overview</h2>
+          {drawIssues(null)}
           {drawOverview(paperNodes, true)}
         </section>}
         {program.studies.length > 0 && <section className="research-experiments">
@@ -208,6 +220,7 @@ export function ResearchOverview({ program, text, problems: documentProblems = [
               {study.description && <p>{study.description}</p>}
               {reasons.map(reason => <p key={reason} className="muted">{reason}</p>)}
               {blocked && !reasons.length && <p className="muted">Materials are needed before this experiment can run.</p>}
+              {drawIssues(study.id)}
               {drawOverview(nodes)}
               {drawSteps(program.steps.filter(step => step.studyId === study.id))}
               {drawGroups(nodes)}
