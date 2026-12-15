@@ -133,7 +133,8 @@ export function Chat({ ref, session, selected, onClearSelection, account, onSett
     },
     attach(files, text, action) {
       // The draft says the file is attached: it appears only once the import has succeeded.
-      void attach(files, action ?? claimAction('source.import', false, 'pointer')).then(ok => { if (ok) setDraft(current => current.trim() ? appendChatDraft(current, text) : text) })
+      // A command draft (/… or !…) would swallow the reply text: the issue reply replaces it.
+      void attach(files, action ?? claimAction('source.import', false, 'pointer')).then(ok => { if (ok) setDraft(current => current.trim() && !/^[!/]/.test(current.trim()) ? appendChatDraft(current, text) : text) })
     },
   }))
 

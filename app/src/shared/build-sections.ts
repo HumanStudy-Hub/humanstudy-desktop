@@ -43,7 +43,8 @@ export function buildSections(program: HumanProgram | null | undefined, stage: B
   const finished = stage.status === 'complete'
   out.push({ id: 'checking', title: 'Checking the study', done: finished })
   // While it runs, the first section not yet done is the one being worked on; checking waits for its phase.
-  const checkingPhase = ['checking', 'packaging'].includes(stage.phase)
+  // Only validation is checking; `packaging` is a protocol checkpoint being written, still extraction.
+  const checkingPhase = stage.phase === 'checking'
   let current = stage.status !== 'running' ? -1 : checkingPhase ? out.length - 1 : out.findIndex(s => !s.done)
   if (current === out.length - 1 && !checkingPhase) current = -1
   return out.map((s, i) => ({ id: s.id, title: s.title, state: finished || s.done ? 'done' : i === current ? 'current' : 'todo', ...(s.detail ? { detail: s.detail } : {}) }))

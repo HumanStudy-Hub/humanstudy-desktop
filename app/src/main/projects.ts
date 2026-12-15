@@ -114,15 +114,21 @@ export const MAX_PAPER_MATERIALS = 20
 /** Together with the paper; a project (study file, cloud copy) holds at most 500 MB. */
 const MAX_IMPORT_BYTES = 400 << 20
 
+/** The key two names collide under on a case-insensitive file system, as the transfer compares them. */
+export const nameKey = (name: string): string => name.normalize('NFC').toLowerCase()
+
 /** A name for a file copied into `folder` that every platform and the study/cloud transfer accept
- *  (study-transfer.ts checkPath/classify) and that is unique ignoring case among `taken` (lower-cased names). */
+ *  (study-transfer.ts checkPath/classify) and that is unique among `taken` (nameKey of each existing name). */
 export function portableName(name: string, folder: string, taken: ReadonlySet<string>): string {
   const rawExt = extname(name)
   const ext = /^\.[A-Za-z0-9]{1,12}$/.test(rawExt) ? rawExt.toLowerCase() : ''
-  const stem = name.slice(0, name.length - rawExt.length).normalize('NFC')
-    .replace(/[\u0000-\u001f\u007f\\/<>:"|?*]/g, '_').replace(/^[. ]+|[. ]+$/g, '').trim().slice(0, 120)
+  let stem = name.slice(0, name.length - rawExt.length).normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f\\/<>:"|?*]/g, '_').replace(/^[. ]+|[. ]+$/g, '').trim()
+  // Room for a " 999" suffix and the extension within a 255-byte file name.
+  while (Buffer.byteLength(stem) > 180) stem = [...stem].slice(0, -1).join('')
+  stem = stem.replace(/[. ]+$/g, '')
   const accepted = (candidate: string) => {
-    if (taken.has(candidate.toLowerCase())) return false
+    if (taken.has(nameKey(candidate))) return false
     try { checkPath(`${folder}/${candidate}`); return classify(`${folder}/${candidate}`) !== 'never' } catch { return false }
   }
   for (const base of [stem, `supplement ${stem}`.trim(), 'supplement']) {
@@ -177,7 +183,7 @@ export async function createProject(input: { name: string; pdfPath?: string; mat
   for (const m of extras) {
     // Unique ignoring case (Data.csv and data.csv are one file on macOS and Windows), and a name the transfer keeps.
     const name = portableName(basename(m), 'sources', taken)
-    taken.add(name.toLowerCase())
+    taken.add(nameKey(name))
     await copyFile(m, join(dir, 'sources', name), 1)
     imported.push(`sources/${name}`)
   }

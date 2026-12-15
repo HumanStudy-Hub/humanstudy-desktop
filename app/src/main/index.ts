@@ -20,7 +20,19 @@ import {
   isAllowedExternal,
   setCommunityCacheDir,
 } from './community'
-import { createProject, isInside, isProject, isWithin, listProjects, MAX_PAPER_MATERIALS, portableName, renameProject, trashProject } from './projects'
+import { createProject, isInside, isProject, isWithin, listProjects, MAX_PAPER_MATERIALS, nameKey, portableName, renameProject, trashProject } from './projects'
+
+/** One import at a time per destination folder (name allocation and copy). */
+const folderLocks = new Map<string, Promise<void>>()
+async function lockFolder(dir: string): Promise<() => void> {
+  const before = folderLocks.get(dir) ?? Promise.resolve()
+  let release!: () => void
+  const mine = new Promise<void>(r => { release = r })
+  const chained = before.then(() => mine)
+  folderLocks.set(dir, chained)
+  await before
+  return () => { release(); if (folderLocks.get(dir) === chained) folderLocks.delete(dir) }
+}
 import { exportStudy, importStudy, includesChat, PACKAGE_SUFFIX, packageName, previewExport, sweepImports, TransferError } from './study-transfer'
 import { createProjectSync, sweepSyncTemps, type PendingDelete, type SyncEngine } from './project-sync'
 import { createCloud } from './project-sync-cloud'
@@ -754,10 +766,22 @@ app.whenReady().then(() => {
       } else {
         await assertProjectWritePath(root, join(root, folder))
         await mkdir(join(root, folder), { recursive: true })
-        // A name the study/cloud transfer keeps, unique ignoring case among the files already there.
-        const taken = new Set((await readdir(join(root, folder)).catch(() => [] as string[])).map(n => n.toLowerCase()))
-        name = portableName(name, folder.split(sep).join('/'), taken)
-        target = join(root, folder, name)
+        // A name the study/cloud transfer keeps, unique ignoring case among the files already there; allocated and
+        // copied under one lock per folder, so two imports never pick names that collide.
+        const dest = join(root, folder)
+        const release = await lockFolder(dest)
+        try {
+          const taken = new Set((await readdir(dest).catch(() => [] as string[])).map(nameKey))
+          name = portableName(name, folder.split(sep).join('/'), taken)
+          target = join(dest, name)
+          await assertProjectWritePath(root, target)
+          telemetry.noteImport(root, relative(root, target), ref)
+          await copyFile(src, target, 1) // COPYFILE_EXCL: never overwrite
+        } finally { release() }
+        telemetry.noteFsChange(root, relative(root, target))
+        out.push({ name: basename(target), path: target, url: toUrl(target), ext: extname(target).slice(1).toLowerCase() })
+        if (published) privateImports.set(root, new Set([...(privateImports.get(root) ?? []), relative(root, target).split(sep).join('/')]))
+        continue
       }
       await assertProjectWritePath(root, target)
       telemetry.noteImport(root, relative(root, target), ref)
