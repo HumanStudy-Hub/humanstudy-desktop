@@ -43,10 +43,11 @@ node --test web/web.test.mjs
 # Use the web archive from the approved Desktop release tag.
 web_archive='humanstudy-web-<version>.tgz'
 # Linux x64, baseline x64 and arm64 were verified on hs-v1.19.0-2; hs-v1.19.6 adds web search (OPENCODE_ENABLE_EXA).
-linux_kernel_tag=hs-v1.19.6
-vercel sandbox create --name hs-web-img --runtime node24 --vcpus 2 --timeout 30m --non-persistent
+# The Linux kernel tag is image/KERNEL (shipped in the archive); setup.sh takes an override as its argument.
+# Run from a directory linked to the project: vercel link --scope human-study-hub --project humanstudy-hub-web
+vercel sandbox create --name hs-web-img --vcpus 2 --timeout 30m
 vercel sandbox copy "$web_archive" hs-web-img:/vercel/sandbox/web.tgz
-vercel sandbox exec hs-web-img -- bash -lc 'mkdir -p /vercel/sandbox/hs/app && tar -xzf /vercel/sandbox/web.tgz -C /vercel/sandbox/hs/app && bash /vercel/sandbox/hs/app/setup.sh "$1"' _ "$linux_kernel_tag"
+vercel sandbox exec hs-web-img -- bash -lc 'mkdir -p /vercel/sandbox/hs/app && tar -xzf /vercel/sandbox/web.tgz -C /vercel/sandbox/hs/app && bash /vercel/sandbox/hs/app/setup.sh'
 vercel sandbox snapshot hs-web-img --stop --expiration 0      # -> TRY_SNAPSHOT_ID on humanstudy-hub-web
 ```
 
@@ -68,6 +69,12 @@ Each user's sandbox is persistent. To update existing sandboxes, set the launche
 `TRY_APP_URL` and `TRY_APP_SHA256` from the approved release assets. The startup script verifies
 the digest and installs the app on the next start. Projects, accounts and conversations live
 outside the app folder.
+
+The kernel follows the app: when the installed app's `KERNEL` tag differs from `$HS/kernel/TAG`, `start.sh`
+starts the server as before and downloads the Linux kernel in the background (`start.sh kernel`, verified
+against the release's `SHA256SUMS.txt`, log in `$HS/kernel-update.log`). The new kernel replaces the old file
+by rename and is used from the agent's next start; a failed download keeps the installed kernel and is retried
+on the next start. To move the web edition to a new kernel, change `image/KERNEL` in the release.
 
 ## Release identity
 
