@@ -49,3 +49,18 @@
   .research-reading-rail { display: block; }
   .research-reading-compact { display: none; }
 }
+
+/* Open questions: the summary at the top and the cards in each section. */
+.research-overview .research-issues { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 14px 0; }
+.research-overview .research-issues h3 { font-size: 14px; margin: 10px 0 2px; }
+.research-overview .research-issues ul { margin: 4px 0 0; padding-left: 20px; }
+.research-overview .research-issues a { color: var(--accent); }
+.research-overview .research-issue-list { margin: 10px 0; display: grid; gap: 6px; }
+.research-overview .research-issue { border-left: 3px solid var(--line); padding: 4px 0 4px 10px; scroll-margin-top: 12px; }
+.research-overview .research-issue.supply { border-left-color: #c77d1a; }
+.research-overview .research-issue.check { border-left-color: #2f6fb3; }
+.research-overview .research-issue.decide { border-left-color: #7a4fb0; }
+.research-overview .research-issue > summary { cursor: pointer; }
+.research-overview .research-issue-kind { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-right: 4px; }
+.research-overview .research-issue p { margin: 6px 0; overflow-wrap: anywhere; }
+.research-overview .research-issue-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }

@@ -16,6 +16,7 @@ const api: HumanStudyApi = {
     list: () => ipcRenderer.invoke('projects:list'),
     create: (input, action) => ipcRenderer.invoke('projects:create', input, action),
     pickPdf: () => ipcRenderer.invoke('projects:pickPdf'),
+    pickPapers: () => ipcRenderer.invoke('projects:pickPapers'),
     rename: (dir, name) => ipcRenderer.invoke('projects:rename', dir, name),
     trash: (dir) => ipcRenderer.invoke('projects:trash', dir),
     exportPreview: (dir) => ipcRenderer.invoke('projects:exportPreview', dir),

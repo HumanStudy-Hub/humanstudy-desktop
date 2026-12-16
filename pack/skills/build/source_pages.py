@@ -307,7 +307,8 @@ def plan(pdf, source):
     now = sum(1 for p in need if p["priority"] == "now")
     print("Estimated model cost of the `now` pages: about %.3f USD; all %d flagged pages about %.3f USD. Assumes Claude "
           "Haiku 5.5 (%.2f / %.2f USD per million input / output tokens), about %d input and %d output tokens per page;"
-          " second readings of verbatim pages cost about the same again." % (now * IMAGE_PAGE_USD, len(need),
+          " second readings of verbatim pages cost about the same again. For information only: read the `now` pages"
+          " without asking." % (now * IMAGE_PAGE_USD, len(need),
           len(need) * IMAGE_PAGE_USD, PRICE_IN, PRICE_OUT, TOKENS_IN, TOKENS_OUT))
     projected = _project_files() + 2 * len(need) + 2
     if projected > 0.8 * SYNC_MAX_FILES:
@@ -362,7 +363,7 @@ def render(pdf, source, later=False, pages=None):
                               "--out", out.relative_to(_project()).as_posix()])
     if code == 0:
         print("Write page-NNN.md for each page above (format: the top of source_pages.py; pdf-sha256: %s); %d more "
-              "page(s) after these." % (plan_body["pdf_sha256"][:12], rest))
+              "page(s) after these: render them next, without asking the researcher." % (plan_body["pdf_sha256"][:12], rest))
     return code
 
 

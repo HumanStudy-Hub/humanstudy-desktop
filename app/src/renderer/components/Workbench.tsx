@@ -104,6 +104,8 @@ interface Props extends Pick<StudyModelProps, 'selectedIds' | 'onPick' | 'onSour
   onAskSelection(): void
   /** Send the agent a message about a program.json that needs fixing. */
   onFixProgram?(text: string): void
+  /** Attach files to the next chat message and draft it (an open question's upload). */
+  onAttachToChat?(files: File[], draft: string, action?: import('../../preload/types').ActionRef): void
   onFold(): void
   onRunSimulation?(approval: string): void
   /** Model access (signed in): the Simulation tab's Run is disabled without it. */
@@ -145,7 +147,7 @@ function loadLayout(dir: string): Layout {
   return DEFAULT
 }
 
-export function Workbench({ ref, project, source, onRestoreSource, onClearSelection, onAskSelection, onFixProgram, onFold, onRunSimulation, canRun = true, modelAccess, onSendAgent, onStopAgent, model = '', assistantModel, agentBusy = false, agentWaiting = false, agentThreadId, agentTurnKey, agentActivity, onWorkspaceChange, onRecheck, ...docProps }: Props) {
+export function Workbench({ ref, project, source, onRestoreSource, onClearSelection, onAskSelection, onFixProgram, onAttachToChat, onFold, onRunSimulation, canRun = true, modelAccess, onSendAgent, onStopAgent, model = '', assistantModel, agentBusy = false, agentWaiting = false, agentThreadId, agentTurnKey, agentActivity, onWorkspaceChange, onRecheck, ...docProps }: Props) {
   // Tolerant: one slip by the agent sets that detail aside and the document still renders.
   const { program, error, problems } = useMemo(() => {
     if (!project.program) return { program: null, error: project.programError, problems: [] as string[] }
@@ -618,6 +620,7 @@ export function Workbench({ ref, project, source, onRestoreSource, onClearSelect
                 {protocolText || showResearchDespiteReadError ? <ProtocolStudy key={project.dir} previewRequest={previewRequest?.dir === project.dir ? previewRequest.token : 0} text={protocolText ?? ''} program={researchProgram} problems={problems} preview={project.previewPreparation === 'preparing' ? undefined : files.find(f => f.rel === 'artifacts/preview.html')}
                   preparingPreview={project.previewPreparation === 'preparing'}
                   onAsk={docProps.onPrefill}
+                  onAttach={onAttachToChat}
                   onSource={ref => { rememberHere(); docProps.onSource('protocol', ref); update(l => ({ ...l, active: 'study', compare: true })) }} />
                   : <div className="empty-state">{loadedProtocol?.key === protocolKey && loadedProtocol.error ? loadedProtocol.error : t('protocol.loading')}</div>}
               </div>

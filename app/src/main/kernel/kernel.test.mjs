@@ -198,7 +198,13 @@ console.log('createKernel ok')
   const secrets = ['OPENROUTER_API_KEY', 'HUMANSTUDY_DESKTOP_KEY', 'HUMANSTUDY_SERVER_BYPASS', 'DATABASE_PASSWORD']
   const prior = secrets.map(key => process.env[key])
   for (const key of secrets) process.env[key] = 'fake-upstream-sentinel'
+  process.env.OPENCODE_ENABLE_PARALLEL = '1'
+  process.env.OPENCODE_WEBSEARCH_PROVIDER = 'parallel'
   const env = kk.kernelEnv('pw')
+  delete process.env.OPENCODE_ENABLE_PARALLEL
+  delete process.env.OPENCODE_WEBSEARCH_PROVIDER
+  assert.equal(env.OPENCODE_WEBSEARCH_PROVIDER, 'exa', 'an inherited provider override never wins')
+  assert.equal(env.OPENCODE_ENABLE_PARALLEL, undefined, 'Parallel search is never inherited')
   secrets.forEach((key, i) => { assert.equal(env[key], undefined); if (prior[i] === undefined) delete process.env[key]; else process.env[key] = prior[i] })
   assert.equal(env.HUMANSTUDY_RELAY_REQUIRED, '1')
   for (const [name, dir] of [['XDG_CONFIG_HOME', 'config'], ['XDG_DATA_HOME', 'data'], ['XDG_CACHE_HOME', 'cache'], ['XDG_STATE_HOME', 'state']])
@@ -207,6 +213,7 @@ console.log('createKernel ok')
   assert.equal(env.CDPATH, '', 'no inherited CDPATH in the agent shell')
   assert.equal(env.cdpath, undefined)
   assert.equal(env.OPENCODE_SERVER_PASSWORD, 'pw')
+  assert.equal(env.OPENCODE_ENABLE_EXA, '1', 'web search through Exa')
   assert.equal(JSON.parse(env.OPENCODE_CONFIG_CONTENT).model, 'humanstudy/anthropic/claude-sonnet-5.5')
   delete process.env.OPENCODE_CONFIG
   await kk.dispose()
