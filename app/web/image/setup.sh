@@ -8,7 +8,8 @@ HS=${HS:-/vercel/sandbox/hs}
 TAG=${1:-$(cat "$HS/app/KERNEL")}
 mkdir -p "$HS/kernel" "$HS/userData" "$HS/home"
 # The same verified download start.sh uses to update the kernel of existing sandboxes.
-HS_WEB_TOKEN=setup "$HS/app/start.sh" kernel "$TAG"
+HS_KERNEL_WAIT=1 "$HS/app/start.sh" kernel "$TAG"
+[ "$(cat "$HS/kernel/TAG")" = "$TAG" ] || { echo "kernel $TAG was not installed"; exit 1; }
 "$HS/kernel/opencode" --version
 # First start installs the research runtime into userData; wait for it, then stop.
 HS_WEB_TOKEN=setup PORT=3999 "$HS/app/start.sh" foreground &

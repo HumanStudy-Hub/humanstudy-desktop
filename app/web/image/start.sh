@@ -8,19 +8,18 @@ export HOME=$HS/home HS_USER_DATA=$HS/userData HS_APP_ROOT=$HS/app HUMANSTUDY_KE
 # start.sh kernel [tag]: install the Linux agent kernel <tag> (default: $HS/app/KERNEL) into $HS/kernel, verified
 # against the release's SHA256SUMS.txt, then swap it in by rename (a running kernel keeps its old file). Used by
 # setup.sh, and in the background below, so persistent sandboxes made from an older image get the app's kernel.
+# A kernel without TAG (images before 0.8.16) is reinstalled once: its version string cannot tell -N builds apart.
 if [ "${1:-}" = kernel ]; then
   TAG=${2:-$(cat "$HS/app/KERNEL")}
-  [ "$(cat "$HS/kernel/TAG" 2>/dev/null)" = "$TAG" ] && exit 0
-  # Images made before TAG was recorded: the installed kernel reports its semver (hs-v1.19.6 -> 1.19.6).
-  if [ ! -f "$HS/kernel/TAG" ] && "$HS/kernel/opencode" --version 2>/dev/null | grep -qx "\(opencode-humanstudy \)\?$(echo "${TAG#hs-v}" | sed 's/-[0-9]*$//')"; then
-    echo "$TAG" >"$HS/kernel/TAG"; exit 0
-  fi
   mkdir -p "$HS/kernel"
-  # A sandbox stopped mid-download leaves its lock and partial files: clear those older than the download limit.
-  find "$HS/kernel" -maxdepth 1 \( -name .lock -o -name '.new-*' \) -mmin +15 -exec rm -rf {} + 2>/dev/null || true
-  mkdir "$HS/kernel/.lock" 2>/dev/null || { echo "a kernel update is already running"; exit 0; }
+  # One installer at a time (the lock goes with the process, so a stopped sandbox leaves none). HS_KERNEL_WAIT=1
+  # (setup.sh) waits for a running one; the background update leaves it to finish.
+  exec 9>"$HS/kernel/.lock"
+  if [ "${HS_KERNEL_WAIT:-}" = 1 ]; then flock 9; else flock -n 9 || { echo "a kernel update is already running"; exit 0; }; fi
+  [ "$(cat "$HS/kernel/TAG" 2>/dev/null)" = "$TAG" ] && exit 0
+  rm -rf "$HS/kernel"/.new-*
   tmp=$(mktemp -d "$HS/kernel/.new-XXXXXX")
-  trap 'rm -rf "$tmp" "$HS/kernel/.lock"' EXIT
+  trap 'rm -rf "$tmp"' EXIT
   case "$(uname -m)" in x86_64) A=x64;; aarch64) A=arm64;; *) echo "unsupported $(uname -m)"; exit 1;; esac
   ASSET=opencode-humanstudy-linux-$A.zip
   if [ "$A" = x64 ] && ! grep -q avx2 /proc/cpuinfo; then ASSET=opencode-humanstudy-linux-x64-baseline.zip; fi
