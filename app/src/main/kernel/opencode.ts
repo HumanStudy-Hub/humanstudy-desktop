@@ -1577,7 +1577,9 @@ export function autoRejectMessage(perm: KernelPermission): string {
     return 'Not allowed: the same tool call was repeated several times. Try a different approach or skip this step.'
   if (perm.type === 'read')
     return 'Not allowed: HumanStudy does not read secret files such as .env. Do it another way or skip it.'
-  return 'Not allowed: HumanStudy only permits actions inside this project folder that it can check automatically (to change directory, use `cd ./dir`). Do it another way or skip it.'
+  if (perm.type === 'bash')
+    return 'Not allowed: HumanStudy only permits actions inside this project folder that it can check automatically. Only this command was refused; the shell still works. Send it again as plain commands with literal project-relative paths: no $variables (so no loops over file names), $(...), backticks, braces or `rm -r`/`rm -f`; to change directory, use `cd ./dir`. Continue the task.'
+  return 'Not allowed: HumanStudy only permits actions inside this project folder that it can check automatically. Only this action was refused. Do it another way or skip it, and continue the task.'
 }
 
 /** Tool permissions that are safe to auto-approve when "inside the project": edit/write patterns that

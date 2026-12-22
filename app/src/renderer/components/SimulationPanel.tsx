@@ -7,7 +7,7 @@ import type { HumanProgram } from '../../shared/human-program'
 import type { AccountStatus, Allowance, ProjectEntry, ProjectSnapshot } from '../../preload/types'
 import { simulationScope, simulationLimits } from '../../shared/simulation-scope'
 import { estimateRun, hasParticipantData, headline, isResult, parseProgress, parseSummary, runDate, runFolders, runState, simulationPlan, costRange, type SimProgress, type SimRunFiles, type SimStage, type SimSummary } from '../../shared/simulation-run'
-import { packageStamp, readinessStamp, runConfirmation, type PackageProblem, type PackageReadiness } from '../../shared/package-readiness'
+import { needsProtocolPreparation, packageStamp, readinessStamp, runConfirmation, type PackageProblem, type PackageReadiness } from '../../shared/package-readiness'
 import { shortModelName } from './ModelPicker'
 import { isMaterialGap } from '../../shared/material-gap'
 import { shownGroups } from '../../shared/protocol-arms'
@@ -361,7 +361,7 @@ export function SimulationPanel(props: Props) {
                 const activeProblems = readiness.protocol ? readiness.protocol.problems : readiness.problems
                 const unchecked = activeProblems.some((p) => p.kind === 'scientific' && p.check === 'unchecked')
                 const canCheck = unchecked || activeProblems.some((p) => p.kind === 'scientific' && p.check === 'runtime')
-                const needsSupportedProtocol = !readiness.protocol && activeProblems.some(p => p.kind === 'scientific' && p.check === 'isolation')
+                const needsSupportedProtocol = needsProtocolPreparation(readiness)
                 const problems = activeProblems.filter((p) => p.kind !== 'scientific' || p.check !== 'unchecked')
                 const what = readiness.protocol ? 'protocol.json' : `package/${readiness.slug}`
                 // A published study whose screens still lack their original wording: it previews, but cannot run yet.
@@ -387,10 +387,11 @@ export function SimulationPanel(props: Props) {
                       : [<li key={p.kind === 'scientific' ? `${p.check}:${p.reason}` : `${p.file}:${p.kind}`}>{problemText(p)}</li>])}</ul>
                     {rest.some((p) => p.kind === 'scientific' && p.arms?.some((a) => materialGap(a.why))) && <p className="muted small">{t('sim.materials_hint')}</p>}
                   </>}
+                  {needsSupportedProtocol && <p>{t('sim.legacy_format')}</p>}
                   <div className="sim-actions sim-ready-actions">
                   {needsSupportedProtocol && <button className="primary" onClick={build} disabled={agentBusy}>{t('sim.prepare_protocol')}</button>}
                   {canCheck && <button className={needsSupportedProtocol ? 'ghost' : 'primary'} disabled={executing} onClick={() => void check()}>{t(executing ? 'sim.checking' : needsSupportedProtocol ? 'sim.check_legacy_findings' : 'sim.check_readiness')}</button>}
-                  {problems.length > 0 && !rest.some((p) => p.kind === 'scientific' && ['isolation', 'runtime'].includes(p.check)) && <button className="link" onClick={() => props.onAsk(rest.length
+                  {problems.length > 0 && !needsSupportedProtocol && !rest.some((p) => p.kind === 'scientific' && p.check === 'runtime') && <button className="link" onClick={() => props.onAsk(rest.length
                     ? t('sim.complete_prompt', { pkg: what, what: problems.map(problemText).join(t('sim.list_sep')) })
                     : stuck.length ? t('sim.text_blocked_prompt', { what: stuck.map(problemText).join(t('sim.list_sep')) })
                     : t('sim.text_prompt', { what: wording.map(problemText).join(t('sim.list_sep')) }))}>{t(rest.length ? 'sim.ask_complete' : stuck.length ? 'sim.ask_text_blocked' : 'sim.ask_text')}</button>}
