@@ -607,9 +607,10 @@ test('a blocked study in the earlier package format is offered protocol preparat
   // package isolation is available, was only offered "Ask the agent to complete it".
   assert.equal(S.needsProtocolPreparation(r([sci('sources'), sci('validity'), sci('effects')])), true)
   assert.equal(S.needsProtocolPreparation(r([sci('isolation')])), true)
-  assert.equal(S.needsProtocolPreparation(r([{ file: 'study.json', kind: 'stale' }])), true)
+  assert.equal(S.needsProtocolPreparation(r([{ file: 'study.json', kind: 'stale-program' }])), true)
   assert.equal(S.needsProtocolPreparation(r([sci('unchecked')])), false)
   assert.equal(S.needsProtocolPreparation(r([sci('runtime')])), false)
+  assert.equal(S.needsProtocolPreparation(r([sci('changed')])), false)
   assert.equal(S.needsProtocolPreparation(r([], { ready: true })), false)
   assert.equal(S.needsProtocolPreparation(r([sci('effects')], { protocol: { ready: false, problems: [sci('materials')] } })), false)
 })

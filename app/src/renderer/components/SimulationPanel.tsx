@@ -7,7 +7,7 @@ import type { HumanProgram } from '../../shared/human-program'
 import type { AccountStatus, Allowance, ProjectEntry, ProjectSnapshot } from '../../preload/types'
 import { simulationScope, simulationLimits } from '../../shared/simulation-scope'
 import { estimateRun, hasParticipantData, headline, isResult, parseProgress, parseSummary, runDate, runFolders, runState, simulationPlan, costRange, type SimProgress, type SimRunFiles, type SimStage, type SimSummary } from '../../shared/simulation-run'
-import { needsProtocolPreparation, packageStamp, readinessStamp, runConfirmation, type PackageProblem, type PackageReadiness } from '../../shared/package-readiness'
+import { needsProtocolPreparation, RECHECK, packageStamp, readinessStamp, runConfirmation, type PackageProblem, type PackageReadiness } from '../../shared/package-readiness'
 import { shortModelName } from './ModelPicker'
 import { isMaterialGap } from '../../shared/material-gap'
 import { shownGroups } from '../../shared/protocol-arms'
@@ -87,7 +87,8 @@ function usePackageReadiness(dir: string, tree: ProjectEntry[], studyId: string,
     let live = true
     void window.humanstudy.project.packageReadiness(dir, studyId).then((readiness) => {
       if (live) setChecked({ stamp, readiness })
-    }).catch(() => { if (live) setChecked({ stamp, readiness: { exists: slugs.length > 0, ready: false, slug: null, problems: [] } }) })
+    }).catch(() => { if (live) setChecked({ stamp, readiness: { exists: slugs.length > 0, ready: false, slug: null,
+      problems: [{ file: 'study.json', kind: 'scientific', check: 'runtime', reason: t('sim.check_failed') }] } }) })
     return () => { live = false }
   }, [dir, stamp, studyId]) // eslint-disable-line react-hooks/exhaustive-deps
   async function check() {
@@ -359,8 +360,7 @@ export function SimulationPanel(props: Props) {
               {readiness ? (() => {
                 // A project with protocol.json shows the protocol's problems (the route new studies take).
                 const activeProblems = readiness.protocol ? readiness.protocol.problems : readiness.problems
-                const unchecked = activeProblems.some((p) => p.kind === 'scientific' && p.check === 'unchecked')
-                const canCheck = unchecked || activeProblems.some((p) => p.kind === 'scientific' && p.check === 'runtime')
+                const canCheck = activeProblems.some((p) => p.kind === 'scientific' && RECHECK.includes(p.check))
                 const needsSupportedProtocol = needsProtocolPreparation(readiness)
                 const problems = activeProblems.filter((p) => p.kind !== 'scientific' || p.check !== 'unchecked')
                 const what = readiness.protocol ? 'protocol.json' : `package/${readiness.slug}`
@@ -391,7 +391,7 @@ export function SimulationPanel(props: Props) {
                   <div className="sim-actions sim-ready-actions">
                   {needsSupportedProtocol && <button className="primary" onClick={build} disabled={agentBusy}>{t('sim.prepare_protocol')}</button>}
                   {canCheck && <button className={needsSupportedProtocol ? 'ghost' : 'primary'} disabled={executing} onClick={() => void check()}>{t(executing ? 'sim.checking' : needsSupportedProtocol ? 'sim.check_legacy_findings' : 'sim.check_readiness')}</button>}
-                  {problems.length > 0 && !needsSupportedProtocol && !rest.some((p) => p.kind === 'scientific' && p.check === 'runtime') && <button className="link" onClick={() => props.onAsk(rest.length
+                  {problems.length > 0 && !needsSupportedProtocol && !rest.some((p) => p.kind === 'scientific' && ['runtime', 'changed'].includes(p.check)) && <button className="link" onClick={() => props.onAsk(rest.length
                     ? t('sim.complete_prompt', { pkg: what, what: problems.map(problemText).join(t('sim.list_sep')) })
                     : stuck.length ? t('sim.text_blocked_prompt', { what: stuck.map(problemText).join(t('sim.list_sep')) })
                     : t('sim.text_prompt', { what: wording.map(problemText).join(t('sim.list_sep')) }))}>{t(rest.length ? 'sim.ask_complete' : stuck.length ? 'sim.ask_text_blocked' : 'sim.ask_text')}</button>}

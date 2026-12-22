@@ -169,7 +169,8 @@ export function runConfirmation(r: Pick<PackageReadiness, 'modelAccess' | 'runNo
 
 /** A study kept only in the earlier package format that cannot run: patching the package never catches up with the
  *  current checks, so the way forward is to prepare protocol.json from the paper (the package is kept). Checks that
- *  have not run, or could not start on this computer, say nothing about the study itself. */
+ *  have not run, could not start, or were overtaken by an edit say nothing about the study itself: run them again. */
+export const RECHECK = ['unchecked', 'runtime', 'changed']
 export function needsProtocolPreparation(r: PackageReadiness): boolean {
-  return !r.protocol && !r.ready && r.problems.some((p) => p.kind !== 'scientific' || !['unchecked', 'runtime'].includes(p.check))
+  return !r.protocol && !r.ready && r.problems.some((p) => p.kind !== 'scientific' || !RECHECK.includes(p.check))
 }
