@@ -166,3 +166,11 @@ export function runConfirmation(r: Pick<PackageReadiness, 'modelAccess' | 'runNo
   const relay = r?.modelAccess === 'relay'
   return { note: relay ? 'sim.note' : 'sim.note_key', notice: r?.runNotice ? (relay ? 'sim.run_notice_relay' : 'sim.run_notice') : null, detail: relay ? 'sim.relay_detail' : null }
 }
+
+/** A study kept only in the earlier package format that cannot run: patching the package never catches up with the
+ *  current checks, so the way forward is to prepare protocol.json from the paper (the package is kept). Checks that
+ *  have not run, could not start, or were overtaken by an edit say nothing about the study itself: run them again. */
+export const RECHECK = ['unchecked', 'runtime', 'changed']
+export function needsProtocolPreparation(r: PackageReadiness): boolean {
+  return !r.protocol && !r.ready && r.problems.some((p) => p.kind !== 'scientific' || !RECHECK.includes(p.check))
+}

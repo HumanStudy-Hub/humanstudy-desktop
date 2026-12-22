@@ -599,3 +599,18 @@ test('program-only and unsupported legacy projects can prepare a protocol withou
   const prompt = messages.split('\n').find(line => line.includes("'sim.build_prompt'"))
   assert.match(prompt, /\{studyId\}.*protocol[.]json.*existing program[.]json/)
 })
+
+test('a blocked study in the earlier package format is offered protocol preparation, never item-by-item patching', () => {
+  const sci = (check) => ({ file: 'study.json', kind: 'scientific', check, reason: check })
+  const r = (problems, extra = {}) => ({ exists: true, ready: false, slug: 'x', problems, ...extra })
+  // TverskyKahneman1981 (2026-12-22): an October build missing what later checks require, on a Mac where
+  // package isolation is available, was only offered "Ask the agent to complete it".
+  assert.equal(S.needsProtocolPreparation(r([sci('sources'), sci('validity'), sci('effects')])), true)
+  assert.equal(S.needsProtocolPreparation(r([sci('isolation')])), true)
+  assert.equal(S.needsProtocolPreparation(r([{ file: 'study.json', kind: 'stale-program' }])), true)
+  assert.equal(S.needsProtocolPreparation(r([sci('unchecked')])), false)
+  assert.equal(S.needsProtocolPreparation(r([sci('runtime')])), false)
+  assert.equal(S.needsProtocolPreparation(r([sci('changed')])), false)
+  assert.equal(S.needsProtocolPreparation(r([], { ready: true })), false)
+  assert.equal(S.needsProtocolPreparation(r([sci('effects')], { protocol: { ready: false, problems: [sci('materials')] } })), false)
+})

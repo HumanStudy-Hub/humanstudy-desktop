@@ -146,6 +146,11 @@ console.log('mock permission ok')
     'cd; rm Documents/x', 'cd $HOME && rm x', 'cd ~ && ls', 'cd /Users && ls', 'popd && ls', 'cd .. ; ls', 'cd "$D" && ls'])
     assert.ok(!B(full.split(/&&|;/).pop().trim(), full), full)
   assert.match(k.autoRejectMessage(P('bash', ['sudo ls'])), /only permits actions inside this project folder/)
+  // A loop over scripts is refused; the agent must not read that as losing the shell (it stopped a build, 2026-12-22).
+  const loop = 'for c in check_program.py sources.py; do python .opencode/skills/build/$c .; done'
+  assert.ok(!B(loop))
+  assert.ok(B('python .opencode/skills/build/sources.py . --check'))
+  assert.match(k.autoRejectMessage(P('bash', [loop])), /Only this command was refused; the shell still works.*no \$variables/)
   // Read-only web lookups are approved (prepare-experiment fetches public SI/OSF/GitHub sources).
   assert.ok(k.isAutoApproved(proj, P('webfetch', ['https://osf.io/abcd'])))
   assert.ok(k.isAutoApproved(proj, P('websearch', ['stroop materials'])))
